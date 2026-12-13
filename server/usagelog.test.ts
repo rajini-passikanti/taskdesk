@@ -175,6 +175,192 @@ test('classifier: answered tasks are saved; a task the model leaves out stays un
   assert.equal(u.categoryOf('x1'), 'ops');
 });
 
+const diskOutputs = (task: string) => {
+  const usage = u.usageDir();
+  if (!fs.existsSync(usage)) return [];
+  const rows: { task?: string; o?: number; t: number }[] = [];
+  for (const name of fs.readdirSync(usage)) {
+    if (!name.endsWith('.jsonl')) continue;
+    for (const line of fs.readFileSync(path.join(usage, name), 'utf8').split('\n')) {
+      if (!line) continue;
+      try {
+        const row = JSON.parse(line) as { task?: string; o?: number; t: number };
+        if (row.task === task) rows.push(row);
+      } catch {
+        /* a torn line stays unreadable on purpose */
+      }
+    }
+  }
+  return rows.map((r) => r.o);
+};
+
+test('a row written while the disk refused the append is kept and written by the next flush', (t) => {
+  const ctx = { task: 'full-disk', kind: 'task' } as const;
+  u.flushUsage();
+  const from = Date.now() - 1000;
+  u.observeUsage(ctx, msg('full-1', 4));
+  const append = fs.appendFileSync;
+  let failed = false;
+  const warnings: string[] = [];
+  t.mock.method(console, 'warn', (line: string) => {
+    warnings.push(String(line));
+  });
+  t.mock.method(fs, 'appendFileSync', (file: fs.PathOrFileDescriptor, data: string) => {
+    if (!failed && String(file).endsWith('.jsonl')) {
+      failed = true;
+      throw Object.assign(new Error(`ENOSPC: no space left on device, open '${dir}/usage/secret.jsonl'`), { code: 'ENOSPC' });
+    }
+    return append(file, data);
+  });
+  u.flushUsage();
+  assert.equal(failed, true);
+  assert.deepEqual(diskOutputs(ctx.task), []);
+  assert.equal(warnings.some((line) => line.includes(dir) || line.includes('secret')), false, 'the warning does not name the data path');
+  assert.equal(warnings.some((line) => line.includes('ENOSPC')), true);
+  t.mock.restoreAll();
+  u.flushUsage();
+  assert.deepEqual(diskOutputs(ctx.task), [4]);
+  assert.deepEqual(u.loadRows(from).filter((r) => r.task === ctx.task).map((r) => r.o), [4]);
+});
+
+test('a complete first row stays once when the next append fails', (t) => {
+  const ctx = { task: 'batch-prefix', kind: 'task' } as const;
+  u.flushUsage();
+  u.observeUsage(ctx, msg('prefix-1', 7));
+  u.observeUsage(ctx, msg('prefix-2', 11));
+  const append = fs.appendFileSync;
+  let writes = 0;
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(fs, 'appendFileSync', (file: fs.PathOrFileDescriptor, data: string) => {
+    if (!String(file).endsWith('.jsonl') || String(data) === '\n') return append(file, data);
+    writes++;
+    if (String(data).includes('"o":11') && writes < 3 && !String(data).includes('"o":7')) {
+      throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+    }
+    if (String(data).includes('"o":11') && String(data).includes('"o":7')) {
+      const end = String(data).indexOf('\n') + 1;
+      append(file, String(data).slice(0, end));
+      throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+    }
+    return append(file, data);
+  });
+  u.flushUsage();
+  t.mock.restoreAll();
+  u.flushUsage();
+  assert.deepEqual(diskOutputs(ctx.task), [7, 11]);
+});
+
+test('a torn append does not glue the retried row onto the half line', (t) => {
+  const ctx = { task: 'torn-line', kind: 'task' } as const;
+  u.flushUsage();
+  u.observeUsage(ctx, msg('torn-1', 7));
+  u.observeUsage(ctx, msg('torn-2', 11));
+  u.observeUsage(ctx, msg('torn-3', 19));
+  const append = fs.appendFileSync;
+  let writes = 0;
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(fs, 'appendFileSync', (file: fs.PathOrFileDescriptor, data: string) => {
+    if (!String(file).endsWith('.jsonl') || String(data) === '\n') return append(file, data);
+    writes++;
+    if (writes === 1 && (String(data).includes('"o":11') || String(data).split('\n').filter(Boolean).length > 1)) {
+      append(file, String(data).slice(0, 17));
+      throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+    }
+    if (writes === 2 && String(data).includes('"o":11')) {
+      append(file, String(data).slice(0, 17));
+      throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+    }
+    return append(file, data);
+  });
+  u.flushUsage();
+  t.mock.restoreAll();
+  u.flushUsage();
+  assert.deepEqual(diskOutputs(ctx.task).slice().sort((a, b) => (a ?? 0) - (b ?? 0)), [7, 11, 19]);
+});
+
+test('a row whose JSON reached disk without its newline is not written twice', (t) => {
+  const ctx = { task: 'missing-newline', kind: 'task' } as const;
+  u.flushUsage();
+  u.observeUsage(ctx, msg('nl-1', 5));
+  const append = fs.appendFileSync;
+  let failed = false;
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(fs, 'appendFileSync', (file: fs.PathOrFileDescriptor, data: string) => {
+    if (!failed && String(file).endsWith('.jsonl') && String(data).endsWith('\n') && String(data) !== '\n') {
+      failed = true;
+      append(file, String(data).slice(0, -1));
+      throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+    }
+    return append(file, data);
+  });
+  u.flushUsage();
+  assert.equal(failed, true);
+  t.mock.restoreAll();
+  u.observeUsage(ctx, msg('nl-2', 6));
+  u.flushUsage();
+  assert.deepEqual(diskOutputs(ctx.task), [5, 6]);
+});
+
+test('a row whose full line reached disk before the error is not written twice', (t) => {
+  const ctx = { task: 'landed-full', kind: 'task' } as const;
+  u.flushUsage();
+  u.observeUsage(ctx, msg('land-1', 8));
+  const append = fs.appendFileSync;
+  let failed = false;
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(fs, 'appendFileSync', (file: fs.PathOrFileDescriptor, data: string) => {
+    if (!failed && String(file).endsWith('.jsonl') && String(data) !== '\n') {
+      failed = true;
+      append(file, data);
+      throw Object.assign(new Error('EIO'), { code: 'EIO' });
+    }
+    return append(file, data);
+  });
+  u.flushUsage();
+  t.mock.restoreAll();
+  u.flushUsage();
+  assert.deepEqual(diskOutputs(ctx.task), [8]);
+});
+
+test('a failed second day keeps the first day and retries only the missing rows', (t) => {
+  const midnight = Date.parse('2026-03-02T00:00:00Z');
+  const ctx = { task: 'two-days', person: 'sam', kind: 'workflow' } as const;
+  const first = { at: midnight - 1000, id: 'd1', model: 'gpt-test', input: 10, cached: 0, written: 0, output: 3 };
+  const second = { ...first, at: midnight + 1000, id: 'd2', output: 9 };
+  u.flushUsage();
+  u.recordCodexUsage(ctx, 'thread-days', 'turn-days', [first, second], {});
+  const append = fs.appendFileSync;
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(fs, 'appendFileSync', (file: fs.PathOrFileDescriptor, data: string) => {
+    if (String(file).endsWith('2026-03-02.jsonl')) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+    return append(file, data);
+  });
+  u.flushUsage();
+  assert.deepEqual(diskOutputs(ctx.task), [3]);
+  t.mock.restoreAll();
+  u.flushUsage();
+  assert.deepEqual(diskOutputs(ctx.task), [3, 9]);
+});
+
+test('held rows stop growing past the cap and the warning names only the count', (t) => {
+  const ctx = { task: 'held-cap', kind: 'task' } as const;
+  u.flushUsage();
+  const warnings: string[] = [];
+  t.mock.method(console, 'warn', (line: string) => {
+    warnings.push(String(line));
+  });
+  t.mock.method(fs, 'appendFileSync', (file: fs.PathOrFileDescriptor, data: string) => {
+    if (String(file).endsWith('.jsonl')) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+    return fs.appendFileSync(file, data);
+  });
+  for (let i = 0; i < 10_001; i++) u.observeUsage(ctx, msg(`cap-${i}`, 1));
+  u.flushUsage();
+  assert.equal(warnings.some((line) => line.includes('dropped 1 unsaved rows')), true);
+  t.mock.restoreAll();
+  u.flushUsage();
+  assert.equal(diskOutputs(ctx.task).length, 10_000);
+});
+
 test('summary category: a deleted task counts as "other", an existing task without a category stays "unsorted"', async () => {
   const store = await import('./store.ts');
   const t = store.createTask({ prompt: 'Ping', cwd: dir, model: 'opus', title: 'Ping' });

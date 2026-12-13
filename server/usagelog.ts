@@ -124,9 +124,21 @@ export function family(m: string): string {
 
 // ---- recording ----
 
-type Pending = { row: LedgerRow; seen: number };
+type Pending = {
+  row: LedgerRow;
+  seen: number;
+  /** A previous append of this row failed and may have left bytes on disk. */
+  held?: boolean;
+  /** The failed append left this row's JSON and its newline. */
+  landed?: boolean;
+  /** The failed append left this row's JSON without its newline. */
+  needNewline?: boolean;
+};
 const pending = new Map<string | symbol, Pending>();
 let timer: NodeJS.Timeout | null = null;
+/** Rows kept after a failed write. Oldest held rows are dropped past this, so a long outage cannot grow without bound. */
+const MAX_HELD = 10_000;
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 /** `provider`: the provider's kind (providers.ts); a Claude account ('claude' or none) is not written. */
 export type UsageCtx = { task?: string; person?: string; kind: UsageKind; account?: string | null; provider?: string };
@@ -179,6 +191,89 @@ function queueRow(key: string | symbol, row: LedgerRow): void {
   timer.unref?.();
 }
 
+function warnWrite(e: unknown): void {
+  const code = e && typeof e === 'object' && 'code' in e && typeof (e as { code: unknown }).code === 'string' ? (e as { code: string }).code : 'write failed';
+  console.warn(`taskdesk: usage ledger: ${code}`);
+}
+
+function ledgerFile(t: number): string {
+  const day = dayOf(t);
+  if (!DAY.test(day)) throw Object.assign(new Error('usage ledger day is not a date'), { code: 'EINVAL' });
+  return path.join(usageDir(), `${day}.jsonl`);
+}
+
+function fileSize(file: string): number {
+  try {
+    return fs.statSync(file).size;
+  } catch {
+    return 0;
+  }
+}
+
+function endsWithBytes(file: string, tail: string): boolean {
+  const want = Buffer.from(tail);
+  let fd: number | undefined;
+  try {
+    const size = fs.statSync(file).size;
+    if (size < want.length) return false;
+    const buf = Buffer.alloc(want.length);
+    fd = fs.openSync(file, 'r');
+    fs.readSync(fd, buf, 0, want.length, size - want.length);
+    return buf.equals(want);
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+/** A previous append left a fragment with no newline. Close it so the next row starts on its own line. */
+function isolateTornTail(file: string): void {
+  let size = 0;
+  try {
+    size = fs.statSync(file).size;
+  } catch {
+    return;
+  }
+  if (!size || endsWithBytes(file, '\n')) return;
+  fs.appendFileSync(file, '\n');
+}
+
+function trimHeld(): void {
+  const held = [...pending].filter(([, p]) => p.held);
+  const extra = held.length - MAX_HELD;
+  if (extra <= 0) return;
+  for (let i = 0; i < extra; i++) pending.delete(held[i][0]);
+  console.warn(`taskdesk: usage ledger: dropped ${extra} unsaved rows`);
+}
+
+function writeRow(p: Pending): void {
+  const line = JSON.stringify(p.row);
+  const file = ledgerFile(p.row.t);
+  const payload = `${line}\n`;
+  if (p.landed) return;
+  if (p.needNewline && endsWithBytes(file, line)) {
+    fs.appendFileSync(file, '\n');
+    p.needNewline = false;
+    p.landed = true;
+    return;
+  }
+  if (p.needNewline) p.needNewline = false;
+  isolateTornTail(file);
+  const before = fileSize(file);
+  try {
+    fs.appendFileSync(file, payload);
+  } catch (e) {
+    const grew = fileSize(file) - before;
+    if (grew >= Buffer.byteLength(payload) && endsWithBytes(file, payload)) {
+      p.landed = true;
+      return;
+    }
+    if (grew >= Buffer.byteLength(line) && endsWithBytes(file, line)) p.needNewline = true;
+    throw e;
+  }
+}
+
 export function recordCodexUsage(ctx: UsageCtx, threadId: string, turnId: string, rows: CodexUsageRow[], opts: { metered?: boolean; replay?: boolean }): void {
   // An orderly restart can replay a turn after its rows reached disk.
   const saved = new Set<string>();
@@ -200,20 +295,35 @@ export function recordCodexUsage(ctx: UsageCtx, threadId: string, turnId: string
 /** Writes the rows whose id was quiet for 20 s (all of them with `all`, e.g. when the service stops). */
 export function flushUsage(all = true): void {
   const now = Date.now();
-  const out = new Map<string, string[]>();
+  const ready: [string | symbol, Pending][] = [];
   for (const [k, p] of pending) {
-    if (!all && now - p.seen < 20_000) continue;
-    pending.delete(k);
-    const day = dayOf(p.row.t);
-    out.set(day, [...(out.get(day) ?? []), JSON.stringify(p.row)]);
+    if (!all && !p.held && now - p.seen < 20_000) continue;
+    ready.push([k, p]);
   }
-  if (!out.size) return;
+  if (!ready.length) return;
   try {
     fs.mkdirSync(usageDir(), { recursive: true });
-    for (const [day, lines] of out) fs.appendFileSync(path.join(usageDir(), `${day}.jsonl`), lines.join('\n') + '\n');
   } catch (e) {
-    console.warn(`taskdesk: usage ledger: ${(e as Error).message}`);
+    for (const [, p] of ready) p.held = true;
+    warnWrite(e);
+    trimHeld();
+    return;
   }
+  let warned = false;
+  for (const [k, p] of ready) {
+    if (pending.get(k) !== p) continue;
+    try {
+      writeRow(p);
+      if (pending.get(k) === p) pending.delete(k);
+    } catch (e) {
+      p.held = true;
+      if (!warned) {
+        warnWrite(e);
+        warned = true;
+      }
+    }
+  }
+  trimHeld();
 }
 
 // ---- reading ----
