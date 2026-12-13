@@ -58,6 +58,97 @@ new file mode 100644
   assert.equal(f[1].lines[0].kind, 'meta');
 });
 
+test('splitDiff: keeps hunk lines starting with -- or ++ and does not hijack the file path', () => {
+  const d = `diff --git a/query.sql b/query.sql
+index 1..2 100644
+--- a/query.sql
++++ b/query.sql
+@@ -1,3 +1,4 @@
+ SELECT 1;
+--- old SQL comment
++-- new SQL comment
++++ b/not-a-file.sql
++++ note
+`;
+  const [f] = splitDiff(d);
+  assert.equal(f.path, 'query.sql');
+  assert.equal(f.adds, 3);
+  assert.equal(f.dels, 1);
+  assert.deepEqual(f.lines, [
+    { kind: 'hunk', text: '@@ -1,3 +1,4 @@' },
+    { kind: 'ctx', text: 'SELECT 1;' },
+    { kind: 'del', text: '-- old SQL comment' },
+    { kind: 'add', text: '-- new SQL comment' },
+    { kind: 'add', text: '++ b/not-a-file.sql' },
+    { kind: 'add', text: '++ note' },
+  ]);
+});
+
+test('splitDiff: keeps -- and ++ lines across later hunks and resets headers on the next file', () => {
+  const d = `diff --git a/notes.lua b/notes.lua
+--- a/notes.lua
++++ b/notes.lua
+@@ -1,2 +1,2 @@
+ keep
+--- dropped? 
++++ added?
+@@ -8,2 +8,3 @@
+ still
+--- second hunk comment
++++ second hunk add
+-index not a header
++Binary files stay content
+diff --git a/a/old name.txt b/b/new name.txt
+similarity index 90%
+rename from a/old name.txt
+rename to b/new name.txt
+--- a/a/old name.txt
++++ b/b/new name.txt
+@@ -1 +1,2 @@
+ same
++-- flag
+`;
+  const files = splitDiff(d);
+  assert.equal(files.length, 2);
+  assert.equal(files[0].path, 'notes.lua');
+  assert.equal(files[0].dels, 3);
+  assert.equal(files[0].adds, 3);
+  assert.deepEqual(
+    files[0].lines.filter((l) => l.kind === 'del' || l.kind === 'add').map((l) => [l.kind, l.text]),
+    [
+      ['del', '-- dropped? '],
+      ['add', '++ added?'],
+      ['del', '-- second hunk comment'],
+      ['add', '++ second hunk add'],
+      ['del', 'index not a header'],
+      ['add', 'Binary files stay content'],
+    ],
+  );
+  assert.equal(files[1].path, 'b/new name.txt');
+  assert.equal(files[1].adds, 1);
+  assert.deepEqual(files[1].lines.at(-1), { kind: 'add', text: '-- flag' });
+});
+
+test('splitDiff: a hunk line cannot replace a quoted path, and diff text stays plain text', () => {
+  const diff = String.raw`diff --git "a/caf\303\251.sql" "b/caf\303\251.sql"
+--- "a/caf\303\251.sql"
++++ "b/caf\303\251.sql"
+@@ -1 +1,3 @@
+--- old
++++ b/../../outside.sql
++++ <script>alert(1)</script>
+`;
+  const [f] = splitDiff(diff);
+  assert.equal(f.path, 'café.sql');
+  assert.equal(f.adds, 2);
+  assert.equal(f.dels, 1);
+  assert.deepEqual(f.lines.slice(1), [
+    { kind: 'del', text: '-- old' },
+    { kind: 'add', text: '++ b/../../outside.sql' },
+    { kind: 'add', text: '++ <script>alert(1)</script>' },
+  ]);
+});
+
 test('splitDiff uses the same paths as git status for quoted names', () => {
   const diff = String.raw`diff --git "a/caf\303\251.txt" "b/caf\303\251.txt"
 --- "a/caf\303\251.txt"
