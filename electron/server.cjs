@@ -21,13 +21,62 @@ function read(file) {
   }
 }
 
-function readJson(file) {
+/** A JSON object, not an array, null, or a primitive. server.json is always an object. */
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Keep a server.json that cannot be used, beside itself, so the next write does not replace it.
+ * The name stays in the same directory as `file`. A name that is already taken gets a suffix.
+ * The log names the failure kind only: a parse error message can quote the file.
+ */
+function setAside(file, err) {
+  const stamp = Date.now();
+  let to = `${file}.broken-${stamp}`;
+  for (let n = 1; fs.existsSync(to); n += 1) to = `${file}.broken-${stamp}-${n}`;
   try {
-    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return j && typeof j === 'object' ? j : {};
-  } catch {
-    return {};
+    fs.renameSync(file, to);
+  } catch (moveErr) {
+    // Another reader may already have moved it. Anything else must fail the write, or the damaged bytes are lost.
+    if (moveErr && moveErr.code === 'ENOENT') return null;
+    throw moveErr;
   }
+  const why = err instanceof SyntaxError ? err.name : err && err.code ? err.code : err && err.message ? err.message : 'unreadable';
+  console.error(`[taskdesk] ${path.basename(file)} does not read (${why}); kept as ${path.basename(to)}`);
+  return to;
+}
+
+function keepDamaged(file, err) {
+  setAside(file, err);
+  return {};
+}
+
+function readJson(file) {
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      // A missing path is a first start. A dangling symlink is still a file, and the next write must not replace it unread.
+      try {
+        fs.lstatSync(file);
+      } catch (statErr) {
+        if (statErr && statErr.code === 'ENOENT') return {};
+        return keepDamaged(file, statErr);
+      }
+      return keepDamaged(file, err);
+    }
+    return keepDamaged(file, err);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    return keepDamaged(file, err);
+  }
+  if (!isRecord(parsed)) return keepDamaged(file, new Error('not an object'));
+  return parsed;
 }
 
 function writeJson(file, json) {
