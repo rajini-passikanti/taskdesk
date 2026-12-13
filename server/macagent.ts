@@ -204,18 +204,68 @@ function pruneJobs() {
 let stopped = false;
 let retry = 2_000;
 let timer: NodeJS.Timeout | null = null;
+let watch: NodeJS.Timeout | null = null;
+/** The address this attempt is using, so a later save of server.json can move the channel. */
+let activeServer: string | null = null;
+let connectingAt = 0;
+/** A handshake that opens and then never hears `pending` or `ready` stays "connecting" with no error (#1468). */
+let connectLimitMs = 45_000;
 
 /** How often the agent looks for a server while none is known yet. */
 let waitMs = 5_000;
 /** Tests: look for a server sooner. */
 export function _setServerWait(ms: number) {
   waitMs = ms;
+  if (watch && !stopped) armWatch();
+}
+/** Tests: give up on an unanswered channel sooner. */
+export function _setConnectLimit(ms: number) {
+  connectLimitMs = ms;
+}
+
+function armWatch() {
+  if (watch) clearInterval(watch);
+  watch = setInterval(followSavedServer, Math.min(waitMs, 2_000));
+  watch.unref();
+}
+
+function followSavedServer() {
+  if (stopped || process.env.TASKDESK_MAC_CHANNEL === 'off') return;
+  const saved = channelServer();
+  if (!saved) return;
+  // The wait for a first server schedules `timer`. If that wait is gone and a server is saved, connect without a restart.
+  if (status.state === 'off' && !ws && !timer) {
+    startMacAgent();
+    return;
+  }
+  if (activeServer && saved !== activeServer && status.state !== 'off') {
+    if (timer) clearTimeout(timer);
+    timer = null;
+    const old = ws;
+    ws = null;
+    old?.terminate();
+    status.server = saved;
+    console.log(`[mac channel] the server's address changed: ${activeServer} -> ${saved}`);
+    connect(saved);
+    return;
+  }
+  if (status.state === 'connecting' && connectingAt && Date.now() - connectingAt > connectLimitMs) {
+    status.error = 'The server did not answer the computer channel.';
+    console.log('[mac channel] the server did not answer: trying again');
+    connectingAt = Date.now();
+    ws?.terminate();
+  }
 }
 
 export function startMacAgent() {
   stopped = false;
   if (timer) clearTimeout(timer);
   timer = null;
+  // Off on purpose: do not look again, even if the switch is turned back on later without a new start.
+  if (process.env.TASKDESK_MAC_CHANNEL === 'off') {
+    if (watch) clearInterval(watch);
+    watch = null;
+  } else armWatch();
   const server = channelServer();
   status.server = server;
   if (!server) {
@@ -241,6 +291,11 @@ export function _dropChannel() {
 export function stopMacAgent() {
   stopped = true;
   if (timer) clearTimeout(timer);
+  timer = null;
+  if (watch) clearInterval(watch);
+  watch = null;
+  activeServer = null;
+  connectingAt = 0;
   ws?.close();
   ws = null;
   status.state = 'off';
@@ -248,6 +303,10 @@ export function stopMacAgent() {
 
 function connect(server: string) {
   status.state = 'connecting';
+  activeServer = server;
+  connectingAt = Date.now();
+  status.server = server;
+  console.log(`[mac channel] connecting to ${server}`);
   // A server on the Taskdesk network: through the Mac app's proxy, with its secret (private.ts meshHeaders).
   const sock = new WebSocket(channelUrl(server), { headers: { 'x-taskdesk': '1', ...meshHeaders(server) }, handshakeTimeout: 15_000, maxPayload: 4 * 1024 * 1024 });
   ws = sock;
@@ -285,9 +344,12 @@ function connect(server: string) {
     }
     // The server's ping: answered, so the server hears from this Mac every 25 s, not only with the stats each minute.
     if (m.t === 'ping') return send({ t: 'pong' });
-    if (m.t === 'pending') status.state = 'waiting-for-ok';
-    else if (m.t === 'ready') {
+    if (m.t === 'pending') {
+      status.state = 'waiting-for-ok';
+      connectingAt = 0;
+    } else if (m.t === 'ready') {
       status.state = 'connected';
+      connectingAt = 0;
       status.since = Date.now();
       console.log(`[mac channel] connected to ${server}`);
       // Results that finished while the channel was down (the server acknowledges each).
