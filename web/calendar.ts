@@ -3,9 +3,17 @@ import { t, uiLocale } from "./i18n.ts";
 const pad = (n: number) => String(n).padStart(2, "0");
 /** "YYYY-MM-DD" of a local date. */
 export const dayKey = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-export const parseDay = (v: string) => {
+/** A local `Date` for "YYYY-MM-DD", or null when the string is malformed or names a day that does not exist.
+ *  `Date` rolls overflow over (31 February becomes 3 March), so the constructed parts must match the input.
+ *  Years 0–99 are set explicitly: the constructor maps them onto 1900–1999. */
+export const parseDay = (v: string): Date | null => {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
-  return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null;
+  if (!m) return null;
+  const y = +m[1], mo = +m[2], day = +m[3];
+  const d = new Date(y, mo - 1, day);
+  if (y < 100) d.setFullYear(y);
+  if (d.getFullYear() !== y || d.getMonth() !== mo - 1 || d.getDate() !== day) return null;
+  return d;
 };
 export const plusDays = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
 
