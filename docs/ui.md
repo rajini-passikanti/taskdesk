@@ -16,7 +16,8 @@ Android (`android/…/Theme.kt`) apps use the same tokens and button kinds. Wher
    menus `ContextMenu`, small floating panels `Popover`, modals `Dialog`, folding parts `Collapsible`. Radix gives
    them the keys (arrows, typeahead, Enter, Esc), focus handling and ARIA. Only file pickers, sliders and colour wells
    stay native. A label names its control with `htmlFor`; never put a `Select` or a button inside a `<label>` (a
-   click anywhere on its row would open it).
+   click anywhere on its row would open it). A `heading: true` row is a group label: it is not a choice, keyboard
+   focus stays on enabled options, and Select does not pass a heading value to `onChange`.
 2a. **Keys.** An open Radix overlay (dropdown, menu, popover) owns its keys: window key handlers return early on
    `inOverlay(e)` (web/typing.ts). A dialog keeps the app's Esc order (App.tsx): Radix does not close it by itself.
 3. **Short text.** A group shows its title and at most one short line. Longer help goes behind an ⓘ (`InfoTip` in

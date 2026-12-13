@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { I } from "./icons.tsx";
 import { useT } from "./i18n.ts";
 import { Select as UiSelect, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "./components/ui/select.tsx";
+import { acceptedChoice, currentChoice } from "./ui/select.ts";
 import { cn } from "./lib/utils.ts";
 
 // The shared parts: one import for every page (docs/design-system.md).
@@ -136,11 +137,11 @@ export function Select({ value, options, onChange, ariaLabel, className = "", di
   const tr = useT();
   const [open, setOpen] = useState(false);
   const uid = useId();
-  const cur = options.find((o) => o.value === value);
+  const cur = currentChoice(options, value);
   const signs = options.some((o) => o.icon && !o.heading);
   return (
     <span className={cn("select", open && "open", className)}>
-      <UiSelect value={cur ? enc(value) : ""} open={open} onOpenChange={setOpen} disabled={disabled} onValueChange={(v) => { const out = v === EMPTY ? "" : v; if (out !== value) onChange(out); }}>
+      <UiSelect value={cur ? enc(value) : ""} open={open} onOpenChange={setOpen} disabled={disabled} onValueChange={(v) => { const out = v === EMPTY ? "" : v; const next = acceptedChoice(options, out); if (next !== null && next !== value) onChange(next); }}>
         <SelectTrigger className="select-btn" aria-labelledby={`${uid}n ${uid}v`} aria-invalid={invalid || undefined} data-tip={open ? undefined : tip}>
           {/* The name is "<label> <value>", so the visible value is part of it (WCAG 2.5.3, label in name). */}
           <span id={`${uid}n`} hidden>
