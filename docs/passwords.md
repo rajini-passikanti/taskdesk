@@ -10,7 +10,7 @@ Code: `server/pwstore.ts` (vaults, sealing, levels, the manager for the website 
 Passwords). Tests: `server/pwstore.test.ts`, `server/pwimport.test.ts`.
 
 Keys for programs and agents (API keys, tokens, OAuth clients, bot tokens) are items of kind `secret` in the same
-vaults, shown on Settings › Keys: [secrets.md](secrets.md). They never reach website AutoFill or the phones' vault
+vaults, shown on Settings › Passwords and keys › Keys: [secrets.md](secrets.md). They never reach website AutoFill or the phones' vault
 lists. Vaults also run on a computer now (the vault tokens in `<data>/secrets`, on a Mac in the Keychain service
 `taskdesk-vault`).
 
@@ -60,9 +60,9 @@ websites only, and their secret fields can be replaced but not read there.
 ## The page
 
 Settings › Passwords and keys (G P) starts with the person's vaults: what they use every day comes first. Below them: "Keys for
-agents and programs" (one row that opens Settings › Keys; the key vaults are not listed here), Your devices, and
+agents and programs" (one row that opens Settings › Passwords and keys › Keys; the key vaults are not listed here), Your devices, and
 "Connected password managers" (1Password, Bitwarden, KeePassXC). A manager is added with Connect there; the setup
-choices show only while connecting, never as boxes before the first vault. Keys and tokens are on Settings › Keys
+choices show only while connecting, never as boxes before the first vault. Keys and tokens are on Settings › Passwords and keys › Keys
 ([secrets.md](secrets.md)).
 
 ## Names
@@ -135,7 +135,7 @@ them from the app and import the file.
 
 ## On the phone
 
-Settings › Protected › Passwords in the phone app (`ios/Taskdesk/PasswordVaults.swift`). The phone listener gives it
+Settings › Passwords and keys in the phone app (`ios/Taskdesk/PasswordVaults.swift`). The phone listener gives it
 `GET /api/vault/passwords` (every vault with its public key, its `keep` box and the items with their sealed fields;
 `phoneVaultsOf` in `pwstore.ts`) and `POST /api/vault/passwords/item|delete|restore|level`, only there, never in the app's
 API. One Face ID opens the phone's keep copy of every vault's key with its Secure Enclave key; the fields open on the

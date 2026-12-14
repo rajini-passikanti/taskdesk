@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DATA_DIR } from './store.ts';
+import { setAside } from './setaside.ts';
 import { cleanSnippet, MAX_SNIPPETS, type Snippet } from '../web/snippets.ts';
 
 export type { Snippet } from '../web/snippets.ts';
@@ -16,9 +17,8 @@ export function listSnippets(person: string | null): Snippet[] {
     const raw = JSON.parse(fs.readFileSync(fileOf(person), 'utf8')) as { snippets?: unknown };
     return Array.isArray(raw.snippets) ? (raw.snippets as Snippet[]).filter((s) => s && typeof s.id === 'string' && typeof s.name === 'string') : [];
   } catch (e) {
-    // Only a missing file starts empty; a file that does not read must not be overwritten by the next save.
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw new Error(`The snippets file does not read: ${(e as Error).message}`);
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') setAside(fileOf(person), e);
+    return [];
   }
 }
 

@@ -28,15 +28,21 @@ class SettingsTreeTest {
         assertEquals(s(profile, "label"), SettingsTree.profile.label)
         assertEquals(s(profile, "sub"), SettingsTree.PROFILE_SUB)
         val want = spec["sections"]!!.jsonArray.map { it.jsonObject }.filter(::onAndroid)
-            .map { SettingsTree.Section(s(it, "id"), s(it, "label"), s(it, "group")) }
+            .map { SettingsTree.Section(s(it, "id"), s(it, "label"), s(it, "group"), it["parent"]?.jsonPrimitive?.content) }
         assertEquals(want, SettingsTree.sections)
-        // The root lists the sections group by group: each group's sections must follow each other in the spec's order.
-        assertEquals(want, SettingsTree.groups.flatMap { SettingsTree.sectionsIn(it) })
+        // The root lists the sections group by group: each group's sections must follow each other in the spec's order;
+        // a page inside another section (`parent`, Keys in Passwords and keys) is not a row of the list.
+        assertEquals(want.filter { it.parent == null }, SettingsTree.groups.flatMap { SettingsTree.sectionsIn(it) })
+        assertTrue(SettingsTree.groups.flatMap { SettingsTree.sectionsIn(it) }.none { it.id == "secrets" })
     }
 
     @Test
     fun pages() {
-        val pages = spec["pages"]!!.jsonObject
+        // Only the pages of the sections Android shows: a section still to be built here (`why: "later"`) has none
+        // yet; once it is on "android", every row of its page is checked.
+        val shown = setOf(s(spec["profile"]!!.jsonObject, "id")) +
+            spec["sections"]!!.jsonArray.map { it.jsonObject }.filter(::onAndroid).map { s(it, "id") }
+        val pages = spec["pages"]!!.jsonObject.filterKeys { it in shown }
         assertEquals(pages.keys, SettingsTree.pages.keys)
         for ((name, groups) in pages) {
             val want = groups.jsonArray.map { it.jsonObject }.filter(::onAndroid).map { g ->

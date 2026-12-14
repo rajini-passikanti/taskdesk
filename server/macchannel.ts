@@ -27,6 +27,7 @@ import type { Duplex } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { Ctx } from './ctx.ts';
 import { isMultiplayer, personByLogin } from './people.ts';
+import { agentPeer } from './localcaller.ts';
 import { viaSocket as viaServe } from './routes/router.ts';
 import { DATA_DIR, addEvent, broadcast, getEvents, getTask, listTasks, patchEvent, type Command } from './store.ts';
 import { turnMcpTokenOk } from './authz.ts';
@@ -316,7 +317,7 @@ export async function identify(req: http.IncomingMessage, ctx: Ctx): Promise<Mac
     return { id: 'test-mac', name: process.env.TASKDESK_DEMO_MAC_NAME || 'test-mac' };
   }
   // Only serve's socket (TASKDESK_SOCKET): there X-Forwarded-For is serve's. Not the TCP port, not the admin socket.
-  if (!viaServe(req)) return 'Connect through the server’s private network (the Taskdesk network or its Tailscale address).';
+  if (!viaServe(req) || agentPeer(req.socket)) return 'Connect through the server’s private network (the Taskdesk network or its Tailscale address).';
   const ip = forwardedFor(req);
   if (!ip) return 'No client address.';
   const w = await whois(ip);
@@ -717,7 +718,7 @@ function attach(ws: WebSocket, person: string | null, node: MacNode) {
         save(d);
       }
       if (mine) {
-        // Settings › Updates and system › Versions (devices.ts): a Mac's own service says its version and channel. Windows and
+        // Settings › Maintenance › Versions (devices.ts): a Mac's own service says its version and channel. Windows and
         // Linux computers are the desktop app, which reports itself from its page.
         if ((node.platform ?? 'mac') === 'mac') noteDevice(person, { kind: 'computer', id: node.id, name: conn.host || node.name, version: conn.version, commit: m.commit, channel: m.channel });
         if (conn.host && mine.hostName !== conn.host) {
@@ -1182,6 +1183,20 @@ export function setPrimaryMac(person: string | null, macId: string) {
   const g = d.lastGuard?.[guardKey(key, macId)];
   if (g) (d.lastGuard ??= {})[key] = g;
   else delete d.lastGuard?.[key];
+  syncLegacy(d, key);
+  save(d);
+  changed(person);
+}
+
+/** Give a paired computer a name of the person's own (the list shows it; a live connection still shows its host name). */
+export function renameMac(person: string | null, macId: string, name: string) {
+  const clean = name.trim().slice(0, 80);
+  if (!clean) throw new Error('The name is empty.');
+  const d = load();
+  const key = keyOf(person);
+  const m = pairedList(d, key).find((x) => x.id === macId);
+  if (!m) throw new Error('That computer is not paired.');
+  m.name = clean;
   syncLegacy(d, key);
   save(d);
   changed(person);

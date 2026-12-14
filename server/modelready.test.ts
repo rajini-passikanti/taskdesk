@@ -78,9 +78,9 @@ test('a Claude Code provider on another place: endpoint in the settings, the key
   assert.equal(r.elsewhere.claude, null);
   assert.equal(r.elsewhere.openrouter, null);
   assert.equal(r.elsewhere.custom, null);
-  assert.match(r.elsewhere.ollama, /127\.0\.0\.1:11434 on This server, which Box cannot reach/);
+  assert.match(r.elsewhere.ollama, /127\.0\.0\.1:11434 on this server, which Box cannot reach/);
   assert.match(r.elsewhere['custom-2'], /which Box cannot reach/);
-  assert.match(r.elsewhere.codex, /runs only on This server/);
+  assert.match(r.elsewhere.codex, /runs only on this server/);
   // No Claude, an OpenRouter key and Codex (its CLI comes with the SDK): the subscription (Codex on a ChatGPT plan) is
   // the default before a pay-per-use key.
   assert.deepEqual(r.def, { provider: 'codex' });

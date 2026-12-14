@@ -59,8 +59,8 @@ test('other places follow the engine caps, then the address', (t) => {
   // Codex runs only here, on the person's computer and on SSH machines alike.
   assert.equal(can(engineOf(p('codex')), 'elsewhere'), false);
   assert.equal(can(engineOf(p('codex')), 'ssh'), false);
-  assert.match(elsewhereProblem(p('codex'), 'Box', 'Here')!, /runs only on Here/);
-  assert.match(elsewhereProblem(p('codex'), 'Box', 'Here', true)!, /runs only on Here/);
+  assert.match(elsewhereProblem(p('codex'), 'Box', 'Here')!, /runs only on here/);
+  assert.match(elsewhereProblem(p('codex'), 'Box', 'Here', true)!, /runs only on here/);
   // Antigravity runs on both, with that machine's own install and sign-in; "Auto" still keeps it here.
   assert.equal(elsewhereProblem(p('antigravity'), 'Box', 'Here'), null);
   assert.equal(elsewhereProblem(p('antigravity'), 'Box', 'Here', true), null);
@@ -68,7 +68,7 @@ test('other places follow the engine caps, then the address', (t) => {
   assert.equal(runsElsewhere(p('claude')), true);
   // On the own loop OpenRouter runs only here (in the service's process).
   process.env.TASKDESK_OWN_LOOP = '1';
-  assert.match(elsewhereProblem(p('openrouter'), 'Box', 'Here')!, /runs only on Here/);
+  assert.match(elsewhereProblem(p('openrouter'), 'Box', 'Here')!, /runs only on here/);
 });
 
 test('the run-as wrapper and runas.ts agree on modes and secret keys', () => {
@@ -156,6 +156,25 @@ test('the Codex SDK runs a turn as the owner through codexas.ts and the wrapper'
 test('codexas.ts refuses without a person to run as', async () => {
   const codex = new Codex({ codexPathOverride: path.join(here, 'codexas.ts'), env: { PATH: process.env.PATH ?? '/usr/bin:/bin' } });
   await assert.rejects(codex.startThread({ skipGitRepoCheck: true }).run('x'), /not an agent user|codexas/);
+});
+
+test('Codex keeps the JSONL failure when exec exits with only the stdin banner', async () => {
+  const { codexStreamFailure, codexExitFailure } = await import('./runner.ts');
+  const provider = { id: 'codex', kind: 'codex' as const, name: 'OpenAI Codex', models: [''] };
+  const exit = 'Codex Exec exited with code 1: Reading prompt from stdin...\n';
+  const show = (outcome: Parameters<typeof codexExitFailure>[0]) => codexExitFailure(outcome, exit, provider, 'Alice');
+  const credits = { error: null, limit: null };
+  const text = 'Your workspace is out of credits. Ask your workspace owner to refill in order to continue.';
+  codexStreamFailure(credits, text);
+  codexStreamFailure(credits, text); // Both `error` and `turn.failed` carry the same message.
+  assert.deepEqual(credits, { error: null, limit: { text, resetsAt: null } });
+  assert.equal(show(credits), null);
+
+  const failure = { error: null, limit: null };
+  codexStreamFailure(failure, 'The selected model is unavailable.');
+  assert.equal(show(failure), 'The selected model is unavailable.');
+  assert.equal(show({ error: null, limit: null }), exit);
+  assert.match(show({ error: '401 Unauthorized', limit: null }) ?? '', /not signed in for Alice/);
 });
 
 test('a Codex turn without a sign-in says how to sign in, not the raw transport error', async () => {

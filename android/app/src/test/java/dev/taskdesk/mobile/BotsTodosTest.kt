@@ -77,6 +77,15 @@ class BotsTodosTest {
         assertEquals("x".repeat(77) + "…", NewTaskRules.title("x".repeat(100)))
     }
 
+    /** New tasks that did not start wait in a list (web/newdraft.test.ts): each empty New task takes one, its project's first. */
+    @Test fun failedStartsWait() {
+        val waiting = listOf("Check the totals" to "reports", "Write the release notes" to null)
+        assertNull(NewTaskRules.take(waiting, "docs") { it.second })
+        val (first, rest) = NewTaskRules.take(waiting, null) { it.second }!!
+        assertEquals("Check the totals", first.first)
+        assertEquals(listOf("Write the release notes" to null), rest)
+    }
+
     /** #1106: the chat of a new task reads before its create reached the server; that 404 is no error line. */
     @Test fun newTaskNotYetThere() {
         val started = mapOf("a1b2c3d4" to 1_000L)

@@ -116,7 +116,7 @@ The recommended way: no SSH at all. You watch the install live and connect from 
 3. At the end the invite link appears there. The desktop app asks once, naming the server's address and network name
    ("Connect to h.example.com?"); the website's page (`https://taskdesk.dev/setup/#tdc1_…`, the token only after `#`) shows
    it as text, a QR code and an "Open in the desktop app" link; the code is for a computer (a phone gets its own code
-   there afterwards: Settings › Taskdesk network › Add a phone). Until your first device is connected, the
+   there afterwards: Settings › Environments › Taskdesk network › Add a phone). Until your first device is connected, the
    server puts a fresh code there before the last one runs out (`taskdesk-claim.timer`, every 2 minutes).
 
 How it works and what it keeps:
@@ -267,7 +267,7 @@ days; after many reinstalls on one IP the install takes `<the IP>.nip.io` by its
 ## With Tailscale instead
 
 If you already use Tailscale, the server can live on your tailnet instead: generate an auth key at
-[Tailscale › Settings › Keys](https://login.tailscale.com/admin/settings/keys) ("Pre-approved" on, "Reusable" and
+[Tailscale › Settings › Passwords and keys › Keys](https://login.tailscale.com/admin/settings/keys) ("Pre-approved" on, "Reusable" and
 "Ephemeral" off, no tags) and put `TASKDESK_NETWORK=tailscale` and `TS_AUTHKEY=tskey-auth-…` into the user data's env
 lines (or `curl -fsSL https://taskdesk.dev/install.sh | sudo TS_AUTHKEY=tskey-auth-… bash`; with
 `TASKDESK_NETWORK=tailscale` and no key, in a terminal, it prints a sign-in link). The web UI is then at

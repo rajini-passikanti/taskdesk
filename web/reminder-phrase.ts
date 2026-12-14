@@ -137,6 +137,9 @@ for (const unit of REL_UNITS) for (const alias of unit.aliases) unitNames.set(al
 const aliases = [...unitNames.keys()].sort((a, b) => b.length - a.length).join('|');
 const decimalComma = new RegExp(String.raw`(\d),(\d+)(?=\s*(?:${aliases})\b)`, 'g');
 const quantity = new RegExp(String.raw`^(?:in )?(?:a (?=couple |few ))?(\d+(?:\.\d+)?|${Object.keys(NUMBERS).join('|')})(?: of)? ?(${aliases})(?= |$)`);
+const unitAliases = (one: Unit) => REL_UNITS.find((u) => u.one === one)!.aliases.join('|');
+// "1h 30m", "2 hours and 20 minutes", "an hour and a half"
+const hoursAndMinutes = new RegExp(String.raw`^(\d+|an|one) ?(?:${unitAliases('hour')})(?: and a (half)|(?: and)? ?(\d+) ?(?:${unitAliases('minute')}))$`);
 const unitMs = { minute: 60_000, hour: 3_600_000, day: DAY, week: 7 * DAY };
 
 function relativeReminder({ amount, unit }: Quantity, time?: ClockTime): Reminder | null {
@@ -178,6 +181,9 @@ export function readReminder(text: string): Reminder | null {
   }
   s = s.toLowerCase().replace(decimalComma, '$1.$2').replace(/[,\s]+/g, ' ').trim().replace(/^(?:at|um|on|am|in(?! the )) /, '');
   if (!s) return null;
+  if (/^half (an )?hour$/.test(s)) return relativeReminder({ amount: 30, unit: 'minute' });
+  const hm = s.match(hoursAndMinutes);
+  if (hm) return relativeReminder({ amount: (NUMBERS[hm[1]] ?? Number(hm[1])) * 60 + (hm[2] ? 30 : Number(hm[3])), unit: 'minute' });
   let day: Day | undefined;
   let relative: Quantity | undefined;
   let clock: ReturnType<typeof readClock> = null;
@@ -288,10 +294,12 @@ export function resolveReminder(intent: Reminder | null, nowMs: number, context:
   if (time) date.setUTCHours(...time, intent.seconds ?? 0, intent.milliseconds ?? 0);
   if (!Number.isFinite(date.getTime())) return null;
   // A yearless date can skip a non-leap year. Never silently turn Feb 29 into March 1.
+  // Last year stays a candidate: the midnight after its December 31 is in this year.
   if (day?.kind === 'date' && day.year === undefined && !anchoredToday) {
-    for (let year = today.getUTCFullYear(); year <= today.getUTCFullYear() + 8; year++) {
+    for (let year = today.getUTCFullYear() - 1; year <= today.getUTCFullYear() + 8; year++) {
       date.setUTCFullYear(year, day.month, day.date);
       if (date.getUTCMonth() !== day.month) continue;
+      if (time) date.setUTCHours(...time); // Hour 24 rolls the newly set date into the next day.
       const hit = instantOf(date.getTime(), nowMs, zone);
       if (hit !== null) return hit;
     }

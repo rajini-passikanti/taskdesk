@@ -7,6 +7,14 @@ object NewTaskRules {
     /** The task's id, picked by the app: 8 hex digits like the server's own (store.ts isTaskId). */
     fun newId(): String = "%08x".format(random.nextInt())
 
+    /** What an empty New task opens with (web/newdraft.ts `openDraft`): the first new task that did not start in that
+     *  project (any one without a project), and the ones left waiting. A start that fails later joins the list and never
+     *  replaces the text being typed. */
+    fun <T> take(waiting: List<T>, project: String?, projectOf: (T) -> String?): Pair<T, List<T>>? {
+        val i = waiting.indexOfFirst { project == null || projectOf(it) == project }
+        return if (i < 0) null else waiting[i] to waiting.filterIndexed { j, _ -> j != i }
+    }
+
     private val IMAGE_REF = Regex("""\[image[ \u00A0]#\d+]""", RegexOption.IGNORE_CASE)
     private val SPACES = Regex("""[ \t]+""")
 

@@ -2,7 +2,7 @@
 // answers that go to the agent a few seconds after a pick (Undo in that time takes one back without a word). A pick
 // never waits for the agent: the next card shows at once, and the agent gets the answers while the person goes on.
 import { addEvent, getEvents, getTask, listTasks, patchEvent, setStackDue, type ChatEvent } from './store.ts';
-import { applyChange, stackWaits, decisionsLine, decisionsText, flushAt, pick, undo, unsent, type Change, type PickInput, type Stack, type StackCard } from './stack.ts';
+import { applyChange, stackWaits, decisionsLine, decisionsText, decisionsTextMany, flushAt, pick, undo, unsent, type Change, type PickInput, type Stack, type StackCard } from './stack.ts';
 
 export type StackEv = Extract<ChatEvent, { kind: 'stack' }>;
 
@@ -23,6 +23,9 @@ const stackById = (taskId: string, id: string) => stacksOf(taskId).find((e) => e
 /** The agent's `decisions` tool: start a stack (`title`, or the first cards when none is open) or change the current one. */
 export function changeStack(taskId: string, ch: Change & { title?: string; fresh?: boolean }): { text: string; error?: boolean } {
   let ev = ch.fresh ? undefined : currentStack(taskId);
+  // Cards of an older stack that is still open (a newer one was started with `fresh`) are changed there.
+  const named = [...(ch.update ?? []), ...(ch.withdraw ?? []), ...(ch.status ?? [])].map((c) => c.id);
+  if (ev && named.length && !ch.add?.length && !ch.order?.length) ev = stacksOf(taskId).findLast((e) => !e.closed && named.every((id) => e.cards.some((c) => c.id === id))) ?? ev;
   const any = ch.add?.length || ch.update?.length || ch.withdraw?.length || ch.order?.length || ch.status?.length;
   if (!ev && !ch.add?.length) return any ? { text: 'No open stack. Start one with `add` (and a `title`).', error: true } : { text: 'No decision stack in this task yet. Start one with `add` and a `title`.' };
   const base: Stack = ev ? asStack(ev) : { title: (ch.title ?? '').trim().slice(0, 80) || 'Decisions', cards: [] };
@@ -84,11 +87,12 @@ export function scheduleFlush(taskId: string, now = Date.now()) {
   timers.set(taskId, t);
 }
 
-/** Hands the picks that are due to the agent: one message per stack, its first line shown in the chat. */
+/** Hands the picks that are due to the agent in one message, its first line shown in the chat. */
 export async function flushStacks(taskId: string, now = Date.now()) {
   timers.delete(taskId);
   const task = getTask(taskId);
   if (!task) return;
+  const parts: string[] = [];
   for (const ev of stacksOf(taskId)) {
     const s = asStack(ev);
     const at = flushAt(s);
@@ -96,10 +100,22 @@ export async function flushStacks(taskId: string, now = Date.now()) {
     const cards = unsent(s);
     const sent = new Set(cards.map((c) => c.id));
     patchEvent(taskId, ev.id, { cards: ev.cards.map((c) => (sent.has(c.id) && c.decision ? { ...c, decision: { ...c.decision, sent: true } } : c)) });
-    const who = whoOf(task, cards);
-    await sender?.(taskId, `${decisionsLine(cards)}\n${decisionsText(s, cards, who)}`);
+    parts.push(bundleText(task, s, cards));
   }
+  if (parts.length) await sender?.(taskId, parts.join('\n\n'));
   scheduleFlush(taskId, now);
+}
+
+/** A bundle's words: one person's picks keep the format the agent and the chat already read; picks by several people
+ *  get a section each under their own name, and the closing line stays once. */
+function bundleText(task: { owner?: string }, s: Stack, cards: StackCard[]): string {
+  const groups = new Map<string, StackCard[]>();
+  for (const c of cards) {
+    const key = c.decision?.by ?? task.owner ?? '';
+    groups.set(key, [...(groups.get(key) ?? []), c]);
+  }
+  if (groups.size === 1) return `${decisionsLine(cards)}\n${decisionsText(s, cards, whoOf(task, cards))}`;
+  return `${decisionsLine(cards)}\n${decisionsTextMany(s, [...groups.values()].map((group) => ({ cards: group, who: whoOf(task, group) })))}`;
 }
 
 let nameOf: (person?: string) => string = () => 'The person';

@@ -1,60 +1,61 @@
 import CoreImage.CIFilterBuiltins
 import SwiftUI
 
-/// Settings › Environments, as the web's Settings › Environments: the server (one per Taskdesk network), then My devices, each machine
-/// once: the person's devices on the server's own Taskdesk network (server/mesh.ts, docs/mesh.md; a one-time code to add one,
+/// Settings › Environments, as the web's Settings › Environments and the spec's blocks (SettingsTree.Places): Add
+/// environment, the server (one per Taskdesk network) and My devices, then Where new tasks run (Use my
+/// computer for tasks and how many at once, with a paired computer; web/Mac.tsx `ComputerPlacement`), then the network
+/// blocks (`NetworkSections`, NetworkView.swift): Taskdesk network with Add a phone / Add a computer, Connection (the
+/// server, Your servers, Disconnect) and Shared links; in the demo Leave the demo. The Tailscale banner is on top. My devices shows each machine once: the person's devices on the server's own Taskdesk network (server/mesh.ts, docs/mesh.md; a one-time code to add one,
 /// removing one) and the computers and SSH machines that run tasks (an admin adds an SSH machine, removes one and picks the default, as on the
 /// web). A computer that is both is one row (DeviceGroups.swift). Android's DevicesScreen is the same page.
-/// Like the web's Settings › Taskdesk network: a computer's code is text to paste into the desktop app, a phone's is a
-/// QR code the other phone's app scans. Only the person makes a code (the phone is theirs; agents get 403 in mesh.ts).
 struct DevicesView: View {
     @EnvironmentObject var store: Store
     @State private var mesh: MeshPage?
     @State private var places: [PlaceItem]?
-    @State private var join: (kind: String, code: String, expires: Date?)?
     @State private var removing: MeshDevice?
     @State private var error: String?
     @State private var busy = false
-    @State private var copied = false
     @State private var addingPlace = false
     @State private var placeName = ""
     @State private var placeSSH = ""
     @State private var removingPlace: PlaceItem?
     @State private var checking = false
-    /// Map (the default) or List, kept like the web's `taskdesk-environments-view`.
-    @AppStorage("taskdesk-environments-view") private var viewMode = "map"
+    /// Where new tasks run: the paired computer (GET /api/mac) and the person's placement switches (useMac, macTasks).
+    @State private var mac: MacPage?
+    @State private var personal: PersonalSettings?
+    /// Pull to refresh: the network blocks load again too.
+    @State private var reloadNetwork = 0
+    private typealias P = SettingsTree.Places
     private var admin: Bool { !store.multiplayer || store.me?.admin == true }
-    private let timer = Timer.publish(every: 4, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        // The code (or an error) shows at the top, while Add a computer / Add a phone sit below My devices: scroll up to
-        // it, or the tap looks like it did nothing.
+        // An error shows at the top, while the rows that cause one sit further down: scroll up to it, or the tap looks
+        // like it did nothing.
         ScrollViewReader { proxy in
             List {
+                // Transition banner while the pairing is over Tailscale; remove with the Tailscale code (TAS-298).
+                if store.pairing?.isDemo != true, let text = ServerInfo.tailscaleNotice(tailscale: store.pairing?.overTailscale == true) {
+                    Section { TailscaleNote(text: text) }
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
                 if let error { Section { Text(error).foregroundStyle(.red).font(.subheadline) }.id("top-error") }
-                if let join { joinSection(join).id("top-join") }
-                Section {
-                    Picker(tr("Environments"), selection: $viewMode) {
-                        Text(tr("Map")).tag("map")
-                        Text(tr("List")).tag("list")
-                    }.pickerStyle(.segmented)
+                if admin {
+                    Section {
+                        Button { placeName = ""; placeSSH = ""; addingPlace = true } label: { Label(tr(P.addEnvironment), systemImage: "plus") }
+                    }
                 }
-                if viewMode == "list" {
-                    serverSection
-                    devicesSection
-                } else {
-                    mapSection
-                }
+                serverSection
+                devicesSection
+                if let m = mac, m.paired != nil { placementSection(m) }
+                NetworkSections(reload: reloadNetwork, onMesh: { mesh = $0 })
             }
-            .onChange(of: join?.code) { _, code in if code != nil { withAnimation { proxy.scrollTo("top-join", anchor: .top) } } }
             .onChange(of: error) { _, e in if e != nil { withAnimation { proxy.scrollTo("top-error", anchor: .top) } } }
         }
         .navigationTitle(tr("Environments"))
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
-        .refreshable { await load() }
-        // A new device shows up here once it joined.
-        .onReceive(timer) { _ in if join != nil { Task { await loadMesh() } } }
+        .refreshable { reloadNetwork += 1; await load() }
         .confirmationDialog(removing.map { tr("Remove {name}?", ["name": $0.name]) } ?? "", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible, presenting: removing) { d in
             Button(tr("Remove"), role: .destructive) { Task { await remove(d) } }
         } message: { _ in
@@ -74,25 +75,6 @@ struct DevicesView: View {
         places.map { DeviceGroups.group(places: $0, devices: mesh?.devices ?? []) }
     }
 
-    /// The route the phone takes to the server, as the line between the two says: Taskdesk network, Tailscale or Internet.
-    private var route: String {
-        guard let p = store.pairing else { return "Internet" }
-        if p.mesh != nil { return "Taskdesk network" }
-        return EnvMap.routeOf(p.host) == "tailscale" ? "Tailscale" : "Internet"
-    }
-
-    @ViewBuilder private var mapSection: some View {
-        Section {
-            EnvMapView(places: places, admin: admin, route: route, onDefault: { p in Task { await makeDefault(p) } }, onRemove: { p in Task { await removePlace(p) } })
-                .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
-            if admin {
-                Button { placeName = ""; placeSSH = ""; addingPlace = true } label: { Label(tr("Add a machine over SSH"), systemImage: "plus") }
-            }
-        } footer: {
-            Text(admin ? tr("Tap a machine for its details. An admin makes one the default for new tasks or removes one no task runs on.") : tr("An admin of the server adds machines and picks the default."))
-        }
-    }
-
     @ViewBuilder private var serverSection: some View {
         Section {
             if let g = groups {
@@ -100,7 +82,7 @@ struct DevicesView: View {
             } else {
                 ProgressView()
             }
-        } header: { Text(tr("Server")) }
+        } header: { Text(tr(P.server)) }
     }
 
     @ViewBuilder private var devicesSection: some View {
@@ -111,20 +93,13 @@ struct DevicesView: View {
                         .foregroundStyle(.secondary).font(.subheadline)
                 }
                 ForEach(g.rows) { r in machineRow(place: r.place, device: r.device, name: r.name) }
-                if mesh?.on == true {
-                    Button { Task { await add("desktop") } } label: { Label(tr("Add a computer"), systemImage: "laptopcomputer") }.disabled(busy)
-                    Button { Task { await add("phone") } } label: { Label(tr("Add a phone"), systemImage: "iphone") }.disabled(busy)
-                }
-                if admin {
-                    Button { placeName = ""; placeSSH = ""; addingPlace = true } label: { Label(tr("Add a machine over SSH"), systemImage: "plus") }
-                }
                 Button { Task { await checkAll() } } label: {
                     HStack { Label(tr("Check again"), systemImage: "arrow.clockwise"); Spacer(); if checking { ProgressView() } }
                 }.disabled(checking)
             } else {
                 ProgressView()
             }
-        } header: { Text(tr("My devices")) } footer: {
+        } header: { Text(tr(P.myDevices)) } footer: {
             Text(admin
                 ? tr("Swipe left on a machine to make it the default for new tasks, or to remove it. Each device reaches only this server, never another person's devices.")
                 : tr("An admin of the server adds machines and picks the default. Each device reaches only this server, never another person's devices."))
@@ -163,6 +138,51 @@ struct DevicesView: View {
     private func canDefault(_ p: PlaceItem) -> Bool { admin && !p.default && p.mac != true }
     private func canRemove(_ p: PlaceItem) -> Bool { admin && p.ssh != nil && (p.tasks ?? 0) == 0 }
 
+    /// USE_MAC of web/Mac.tsx: the choice, its label and what it does.
+    private static let useMacChoices: [(id: String, label: String, hint: String)] = [
+        ("off", "Off", "New tasks always start on this server"), // i18n-ignore: translated where shown
+        ("busy", "When the server is busy", "A new task or a message to an idle task goes to your computer while the server is busy (CPU over 80 % for 5 min, under 20 % of its memory free) and your computer has room (its CPU and memory under 80 %, fewer tasks there than your limit)"), // i18n-ignore: translated where shown
+        ("prefer", "Prefer my computer", "New tasks and messages to idle tasks go to your computer whenever it has room"), // i18n-ignore: translated where shown
+    ]
+
+    /// Where new tasks run (web/Mac.tsx `ComputerPlacement`): not for a Windows PC (as the web), and only from a server
+    /// that sends the switch.
+    @ViewBuilder private func placementSection(_ m: MacPage) -> some View {
+        let canUse = (m.macs ?? []).isEmpty || (m.macs ?? []).contains { ($0.platform ?? "mac") != "windows" }
+        let mode = personal?.useMac ?? "off"
+        if canUse, personal?.useMac != nil {
+            Section {
+                Picker(tr(P.useComputer), selection: Binding(get: { mode }, set: { v in Task { await setPersonal("useMac", v) } })) {
+                    ForEach(Self.useMacChoices, id: \.id) { c in Text(tr(c.label)).tag(c.id) }
+                }
+                if mode != "off" {
+                    let limit = personal?.macTasks
+                    Toggle(tr("No limit"), isOn: Binding(get: { limit == nil }, set: { on in Task { await setPersonal("macTasks", on ? NSNull() as Any : 3 as Any) } }))
+                        .tint(Palette.live)
+                    if let n = limit {
+                        Stepper(value: Binding(get: { n }, set: { v in Task { await setPersonal("macTasks", v) } }), in: 1 ... 999) {
+                            LabeledContent(tr(P.tasksAtOnce), value: "\(n)") // i18n-ignore
+                        }
+                    } else {
+                        LabeledContent(tr(P.tasksAtOnce), value: tr("No limit"))
+                    }
+                }
+            } header: { Text(tr(P.whereNewTasks)) } footer: {
+                if let c = Self.useMacChoices.first(where: { $0.id == mode }) {
+                    Text(tr(c.hint) + ". " + tr("Bots, workflows, browser work and folders with work that is not pushed stay on this server.")) // i18n-ignore
+                }
+            }
+        }
+    }
+
+    private func setPersonal(_ key: String, _ value: Any) async {
+        guard let api = store.api else { return }
+        do {
+            personal = try await api.setPersonal(key, value)
+            error = nil
+        } catch { self.error = error.localizedDescription }
+    }
+
     private var addPlaceSheet: some View {
         NavigationStack {
             Form {
@@ -189,42 +209,6 @@ struct DevicesView: View {
         .presentationDetents([.medium])
     }
 
-    private func joinSection(_ j: (kind: String, code: String, expires: Date?)) -> some View {
-        Section {
-            if j.kind == "phone" {
-                if let img = qr(j.code) {
-                    Image(uiImage: img).interpolation(.none).resizable().scaledToFit().frame(maxWidth: 240).frame(maxWidth: .infinity)
-                }
-            } else {
-                Text(j.code).font(.caption.monospaced()).textSelection(.enabled).lineLimit(4)
-                Button(copied ? tr("Copied") : tr("Copy the code"), systemImage: copied ? "checkmark" : "doc.on.doc") {
-                    UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: j.code]], options: [.expirationDate: j.expires ?? Date().addingTimeInterval(1800), .localOnly: false])
-                    copied = true
-                }
-                ShareLink(item: j.code) { Label(tr("Send it to the computer"), systemImage: "square.and.arrow.up") }
-            }
-            Button(tr("Done"), role: .cancel) { join = nil; copied = false }
-        } header: {
-            Text(j.kind == "phone" ? tr("Scan it with the other phone's Taskdesk app") : tr("Paste it into the desktop app on the computer"))
-        } footer: {
-            Text(joinFooter(j))
-        }
-    }
-
-    /// Under the invite link: how long it holds, keep it private, and where it goes on a computer.
-    private func joinFooter(_ j: (kind: String, code: String, expires: Date?)) -> String {
-        var parts: [String] = []
-        if let e = j.expires {
-            let time: String = e.formatted(Date.FormatStyle(date: .omitted, time: .shortened).locale(L10n.shared.locale))
-            parts.append(tr("Valid once, until {time}.", ["time": time]))
-        } else {
-            parts.append(tr("Valid once."))
-        }
-        parts.append(tr("Keep it private: whoever uses it acts as you."))
-        if j.kind != "phone" { parts.append(tr("On the computer: the desktop app's start page, or its menu File › Server › Add Server…")) }
-        return parts.joined(separator: " ")
-    }
-
     private func state(_ d: MeshDevice) -> String {
         if d.online { return tr("Online") }
         if let s = d.lastSeen, let at = ISO8601DateFormatter().date(from: s) ?? { let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f.date(from: s) }() {
@@ -233,12 +217,18 @@ struct DevicesView: View {
         return tr("Offline")
     }
 
-    private func qr(_ text: String) -> UIImage? { QRImage.make(text) }
-
     private func load() async {
         async let a: Void = loadMesh()
         async let b: Void = loadPlaces()
-        _ = await (a, b)
+        async let c: Void = loadPlacement()
+        _ = await (a, b, c)
+    }
+
+    /// Where new tasks run: only from a server with a paired computer (a single computer runs its own tasks).
+    private func loadPlacement() async {
+        guard Host.isServer, let api = store.api else { return }
+        mac = try? await api.mac()
+        if mac?.paired != nil { personal = try? await api.personalSettings() }
     }
 
     private func loadMesh() async {
@@ -296,19 +286,6 @@ struct DevicesView: View {
             error = nil
         } catch { self.error = error.localizedDescription }
         await loadPlaces()
-    }
-
-    private func add(_ kind: String) async {
-        guard let api = store.api else { return }
-        busy = true
-        defer { busy = false }
-        do {
-            let r = try await api.meshJoin(kind)
-            let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            join = (kind, r.code, f.date(from: r.expires) ?? ISO8601DateFormatter().date(from: r.expires))
-            copied = false
-            error = nil
-        } catch { self.error = error.localizedDescription }
     }
 
     private func remove(_ d: MeshDevice) async {

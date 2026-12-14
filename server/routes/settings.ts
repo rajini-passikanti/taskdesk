@@ -5,6 +5,7 @@ import { DONE_WINDOWS, doneWindowOf } from '../../web/issues.ts';
 import { featuresOf } from '../../web/features.ts';
 import type { Router } from './router.ts';
 import { json, readBody, route } from './router.ts';
+import { KEYMAP, actionById, changeable, clashes, keysOf, normKeys, withKeys } from '../../web/keymap.ts';
 import { NAME_RULE, favoritesOf, getSettings, type Settings, languageOf, memoryModeOf, saveSettings, setOwnName, useMacOf, MAC_TASKS } from '../settings.ts';
 import { broadcast } from '../store.ts';
 import { fallbackOf } from '../fallback.ts';
@@ -17,6 +18,7 @@ import { actingPerson } from '../authz.ts';
 import { isMultiplayer } from '../people.ts';
 import { applyMode } from '../memory.ts';
 import { replanJobs, zoneOrNull } from '../cronzone.ts';
+import { readInbox } from '../inbox.ts';
 import { STAR_REPO, isStarred, starRepo } from '../githubstar.ts';
 
 /** The default folder of new tasks (folderpick.ts): a folder path in the person's home, or null/'' for none. Kept as `~/…`. */
@@ -30,12 +32,58 @@ function saveDefaultFolder(ctx: Parameters<typeof ctxPerson>[0], raw: unknown): 
   return { status: 200, body: saveSettings({ defaultFolder: homeRelative(abs, home) }) };
 }
 
-/** Settings › Tasks and replies: the person's own switches the phone apps read and write through one lean route
+/** Settings › AI providers and Your computer: how Automatic picks (Economy / Balanced / Quality), the order of the
+ *  person's subscriptions (Automatic, and which one takes over at a limit), when new turns go to the person's paired
+ *  computer and how many at once (placement.ts), and retrying failed server-browser steps there first (prompts.ts).
+ *  Each person's own. One key per body; null: not one of these. */
+const PLACEMENT_KEYS = ['routeMode', 'fallback', 'useMac', 'macTasks', 'captchaOnComputer'] as const;
+function savePlacement(body: Record<string, unknown>): { status: number; body: unknown } | null {
+  if (typeof body.routeMode === 'string') {
+    if (!ROUTE_MODES.includes(body.routeMode as RouteMode)) return { status: 400, body: { error: 'routeMode must be economy, balanced or quality' } };
+    return { status: 200, body: saveSettings({ routeMode: body.routeMode as RouteMode }) };
+  }
+  if (body.fallback && typeof body.fallback === 'object') {
+    const by = (body.fallback as { by?: unknown }).by;
+    if (by !== undefined && by !== 'order' && by !== 'room') return { status: 400, body: { error: 'fallback.by must be order or room' } };
+    return { status: 200, body: saveSettings({ fallback: fallbackOf({ ...getSettings().fallback, ...(body.fallback as object) }) }) };
+  }
+  if (typeof body.useMac === 'string') {
+    if (!['off', 'busy', 'prefer'].includes(body.useMac)) return { status: 400, body: { error: 'useMac must be off, busy or prefer' } };
+    return { status: 200, body: saveSettings({ useMac: useMacOf(body.useMac) }) };
+  }
+  if (body.macTasks !== undefined) {
+    const n = body.macTasks;
+    if (n !== null && (typeof n !== 'number' || !Number.isInteger(n) || n < MAC_TASKS.min || n > MAC_TASKS.max)) {
+      return { status: 400, body: { error: `macTasks must be a whole number from ${MAC_TASKS.min} to ${MAC_TASKS.max}, or null for no limit` } };
+    }
+    return { status: 200, body: saveSettings({ macTasks: n }) };
+  }
+  if (typeof body.captchaOnComputer === 'boolean') return { status: 200, body: saveSettings({ captchaOnComputer: body.captchaOnComputer }) };
+  return null;
+}
+
+/** Settings › Sessions: the person's own switches the phone apps read and write through one lean route
  *  (GET/POST /api/settings/personal, mobile.ts allows it); the web saves the same keys through POST /api/settings. */
 const PERSONAL_SWITCHES = ['smartOrder', 'bots', 'onlyMine', 'sameTask', 'quietFyi', 'fullContext'] as const;
-function personalView() {
+function personalView(person: string | null) {
   const s = getSettings();
-  return { smartOrder: s.smartOrder, bots: s.bots, onlyMine: s.onlyMine, sameTask: s.sameTask, quietFyi: s.quietFyi, fullContext: s.fullContext, defaultFolder: s.defaultFolder };
+  return { smartOrder: s.smartOrder, bots: s.bots, onlyMine: s.onlyMine, sameTask: s.sameTask, quietFyi: s.quietFyi, fullContext: s.fullContext, defaultFolder: s.defaultFolder,
+    // Settings › AI providers and Your computer on the phone (savePlacement).
+    routeMode: s.routeMode, fallback: s.fallback, useMac: s.useMac, macTasks: s.macTasks, captchaOnComputer: s.captchaOnComputer,
+    // Settings › Memory (how agents remember) and the feature switches on the phone: the person's own switches
+    // (a missing feature is automatic), and what turns Developer and the Inbox on by themselves (web/features.ts; the
+    // phone reads the assistant's and the passwords' use from /api/chat, /api/whatsapp and /api/passwords, like the web).
+    memory: s.memory, features: s.features, gitSeen: s.gitSeen, inboxUsed: inboxUsed(person) };
+}
+
+/** The Inbox is in use (Settings › Sessions › Inbox shows it on by itself): a conversation or a connected channel. */
+function inboxUsed(person: string | null): boolean {
+  try {
+    const ib = readInbox(person);
+    return ib.threads.length > 0 || ib.sources.length > 0;
+  } catch {
+    return false;
+  }
 }
 
 export function register(router: Router) {
@@ -94,7 +142,7 @@ export function register(router: Router) {
       broadcast({ type: 'me', ...(ctx.person ? { person: ctx.person } : {}) });
       return json(res, 200, { name: getSettings().name });
     }
-    // Settings › Profile › "Task names in the app's language" on the phone apps (mobile.ts allows it): each person's own.
+    // Settings › Sessions › "Task names in the app's language" on the phone apps (mobile.ts allows it): each person's own.
     if (parts[1] === 'settings' && parts[2] === 'names-in-app-language' && parts.length === 3 && method === 'POST') {
       const body = await readBody(req);
       if (typeof body.on !== 'boolean') return json(res, 400, { error: 'on must be true or false' });
@@ -108,6 +156,30 @@ export function register(router: Router) {
       const body = await readBody(req);
       if (!Array.isArray(body.favorites) || body.favorites.length > 50) return json(res, 400, { error: 'favorites: a list of at most 50 {provider, model}' });
       return json(res, 200, { favorites: saveSettings({ favorites: favoritesOf(body.favorites) }).favorites });
+    }
+    // The person's own keys (Settings › Keybindings, web/keymap.ts): each person's own; their agents may change them
+    // (an agent asked "put the palette on ⌘J" does it here). GET: every action with its default and its keys now.
+    // POST {id, keys}: keys a key text ("⇧⌘J", "G X"), "" for no key, null for the default again; {reset: true}: all defaults.
+    if (parts[1] === 'keybindings' && parts.length === 2 && (method === 'GET' || method === 'POST')) {
+      if (method === 'POST') {
+        const body = await readBody(req);
+        let map = getSettings().keybindings;
+        if (body.reset === true) map = {};
+        else {
+          const a = typeof body.id === 'string' ? actionById(body.id) : undefined;
+          if (!a) return json(res, 400, { error: 'id: one of the ids GET /api/keybindings lists' });
+          if (!changeable(a)) return json(res, 400, { error: `${a.id} cannot get other keys (${a.fixed ?? 'no key'})` });
+          if (body.keys !== null && typeof body.keys !== 'string') return json(res, 400, { error: 'keys: a key text like "⇧⌘J" or "G X", "" for no key, or null for the default' });
+          if (typeof body.keys === 'string' && body.keys !== '' && !normKeys(body.keys)) return json(res, 400, { error: `keys: "${body.keys}" is no key. Write it the Mac's way: ⌃ ⌥ ⇧ ⌘ then one key (A–Z, 0–9, a symbol, ↵ esc Tab ⌫ ↑ ↓ ← → Space); two steps with a space ("G X")` });
+          map = withKeys(a, body.keys as string | null, map);
+        }
+        saveSettings({ keybindings: map });
+      }
+      const map = getSettings().keybindings;
+      return json(res, 200, {
+        keybindings: map,
+        actions: KEYMAP.map((a) => ({ id: a.id, group: a.group, label: a.label, ...(a.note ? { note: a.note } : {}), default: a.keys, keys: keysOf(a, map), changed: Object.prototype.hasOwnProperty.call(map, a.id), ...(changeable(a) ? {} : { fixed: a.fixed ?? 'no key' }), clashes: keysOf(a, map).flatMap((k) => clashes(a, k, map).map((b) => b.id)) })),
+      });
     }
     // The GitHub star prompt (web/StarPrompt.tsx). Only the person's own click: an agent never stars or dismisses.
     if (parts[1] === 'github-star' && parts.length === 2) {
@@ -135,9 +207,9 @@ export function register(router: Router) {
         return json(res, 400, { error: 'action must be star or dismiss' });
       }
     }
-    // Settings › Tasks and replies on the phone apps (mobile.ts allows it): read them, change one at a time.
+    // Settings › Sessions on the phone apps (mobile.ts allows it): read them, change one at a time.
     if (parts[1] === 'settings' && parts[2] === 'personal' && parts.length === 3) {
-      if (method === 'GET') return json(res, 200, personalView());
+      if (method === 'GET') return json(res, 200, personalView(ctx.person));
       if (method === 'POST') {
         const body = await readBody(req);
         const keys = Object.keys(body);
@@ -145,12 +217,30 @@ export function register(router: Router) {
         const key = keys[0];
         if (key === 'defaultFolder') {
           const r = saveDefaultFolder(ctx, body.defaultFolder);
-          return json(res, r.status, r.status === 200 ? personalView() : r.body);
+          return json(res, r.status, r.status === 200 ? personalView(ctx.person) : r.body);
+        }
+        if ((PLACEMENT_KEYS as readonly string[]).includes(key)) {
+          const r = savePlacement(body);
+          if (!r) return json(res, 400, { error: `${key} has the wrong type` });
+          return json(res, r.status, r.status === 200 ? personalView(ctx.person) : r.body);
+        }
+        // Settings › Memory: the same check and follow-up as POST /api/settings {memory}.
+        if (key === 'memory') {
+          if (typeof body.memory !== 'string' || !['taskdesk', 'native', 'off'].includes(body.memory)) return json(res, 400, { error: 'memory must be taskdesk, native or off' });
+          saveSettings({ memory: memoryModeOf(body.memory) });
+          void applyMode(isMultiplayer() ? (actingPerson(ctx)?.id ?? null) : null);
+          return json(res, 200, personalView(ctx.person));
+        }
+        // the feature switches: one or more of the person's own switches, merged like POST /api/settings {features}.
+        if (key === 'features') {
+          if (!body.features || typeof body.features !== 'object' || Array.isArray(body.features)) return json(res, 400, { error: 'features must be an object like {"inbox": true}' });
+          saveSettings({ features: featuresOf({ ...getSettings().features, ...(body.features as object) }) });
+          return json(res, 200, personalView(ctx.person));
         }
         if (!(PERSONAL_SWITCHES as readonly string[]).includes(key)) return json(res, 400, { error: `${key} is not a setting the phone changes.` });
         if (typeof body[key] !== 'boolean') return json(res, 400, { error: `${key} must be true or false` });
         saveSettings({ [key]: body[key] } as Partial<Settings>);
-        return json(res, 200, personalView());
+        return json(res, 200, personalView(ctx.person));
       }
     }
     if (parts[1] === 'settings') {
@@ -191,32 +281,12 @@ export function register(router: Router) {
         if (typeof body.smartOrder === 'boolean' && Object.keys(body).length === 1) return json(res, 200, saveSettings({ smartOrder: body.smartOrder }));
         // "Bring the Mac app to the front" is each person's own too.
         if (typeof body.bringToFront === 'boolean' && Object.keys(body).length === 1) return json(res, 200, saveSettings({ bringToFront: body.bringToFront }));
-        // How Automatic picks (Economy / Balanced / Quality) is each person's own too.
-        if (typeof body.routeMode === 'string' && Object.keys(body).length === 1) {
-          if (!ROUTE_MODES.includes(body.routeMode as RouteMode)) return json(res, 400, { error: 'routeMode must be economy, balanced or quality' });
-          return json(res, 200, saveSettings({ routeMode: body.routeMode as RouteMode }));
+        // How Automatic picks, the order of the subscriptions, when tasks go to the person's computer, how many at once
+        // and the browser retry there: each person's own (savePlacement, the phone saves them through /personal too).
+        if (Object.keys(body).length === 1) {
+          const r = savePlacement(body);
+          if (r) return json(res, r.status, r.body);
         }
-        // The order of the person's subscriptions (Automatic, and which one takes over at a limit): each person's own.
-        if (body.fallback && typeof body.fallback === 'object' && Object.keys(body).length === 1) {
-          const by = (body.fallback as { by?: unknown }).by;
-          if (by !== undefined && by !== 'order' && by !== 'room') return json(res, 400, { error: 'fallback.by must be order or room' });
-          return json(res, 200, saveSettings({ fallback: fallbackOf({ ...getSettings().fallback, ...(body.fallback as object) }) }));
-        }
-        // When new turns go to the person's paired computer (placement.ts) is each person's own too.
-        if (typeof body.useMac === 'string' && Object.keys(body).length === 1) {
-          if (!['off', 'busy', 'prefer'].includes(body.useMac)) return json(res, 400, { error: 'useMac must be off, busy or prefer' });
-          return json(res, 200, saveSettings({ useMac: useMacOf(body.useMac) }));
-        }
-        // How many tasks may work on the person's computer at once (placement.ts) is each person's own too.
-        if (body.macTasks !== undefined && Object.keys(body).length === 1) {
-          const n = body.macTasks;
-          if (n !== null && (typeof n !== 'number' || !Number.isInteger(n) || n < MAC_TASKS.min || n > MAC_TASKS.max)) {
-            return json(res, 400, { error: `macTasks must be a whole number from ${MAC_TASKS.min} to ${MAC_TASKS.max}, or null for no limit` });
-          }
-          return json(res, 200, saveSettings({ macTasks: n }));
-        }
-        // Retry failed server-browser steps (captchas, bot checks, or other blocks) on the person's paired computer first (prompts.ts): each person's own.
-        if (typeof body.captchaOnComputer === 'boolean' && Object.keys(body).length === 1) return json(res, 200, saveSettings({ captchaOnComputer: body.captchaOnComputer }));
         // Which memory the agents use (memory.ts) is each person's own too; their agents may change it.
         if (typeof body.memory === 'string' && Object.keys(body).length === 1) {
           if (!['taskdesk', 'native', 'off'].includes(body.memory)) return json(res, 400, { error: 'memory must be taskdesk, native or off' });

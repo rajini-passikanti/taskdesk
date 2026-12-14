@@ -25,6 +25,16 @@ test('relative times, also written out (like Superhuman)', () => {
   assert.equal(suggestWhen('in a few days', NOW)[0]?.at, NOW + 72 * H);
 });
 
+test('hours and minutes together, and half hours', () => {
+  for (const s of ['1h 30m', 'in 1h30m', '1 hour 30 minutes', '1 hour and 30 minutes', '1 std 30 min', 'an hour and a half', 'in an hour and a half'])
+    assert.equal(parseWhen(s, NOW), NOW + 1.5 * H, s);
+  assert.equal(parseWhen('2 hours 20 minutes', NOW), NOW + 140 * 60_000);
+  for (const s of ['half an hour', 'in half an hour', 'half hour']) assert.equal(parseWhen(s, NOW), NOW + H / 2, s);
+  assert.deepEqual(suggestWhen('in half an hour', NOW), [{ label: 'In half an hour', at: NOW + H / 2 }]);
+  // Still no time: a clock after hours, and a half that belongs to nothing.
+  for (const s of ['2 hours 9am', '1h 30', 'half', 'half a']) assert.equal(parseWhen(s, NOW), null, s);
+});
+
 test('a month later: a day the month lacks becomes its last day', () => {
   assert.equal(parseWhen('1 month', d(2027, 1, 31, 10)), d(2027, 2, 28, 10));
   assert.equal(parseWhen('1 month', d(2028, 1, 31, 10)), d(2028, 2, 29, 10));
@@ -205,6 +215,11 @@ test('12 after tonight is the midnight that ends it, not noon', () => {
   for (const now of [d(2026, 11, 20, 8), d(2026, 11, 20, 21)]) assert.equal(parseWhen('tonight at 12', now), d(2026, 11, 21, 0));
   assert.deepEqual(suggestWhen('tonight 12', d(2026, 11, 20, 8)).map((s) => s.label), ['Tonight 12 AM']);
   assert.equal(parseWhen('tonight 12pm', d(2026, 11, 20, 8)), d(2026, 11, 20, 12));
+});
+
+test('midnight at the end of a named evening falls on the next day even without a year', () => {
+  assert.equal(parseWhen('Dec 20 night at 12', d(2026, 12, 13, 18)), d(2026, 12, 21, 0));
+  assert.equal(parseWhen('Dec 13 night at 12', d(2026, 12, 13, 18)), d(2026, 12, 14, 0));
 });
 
 test('a yearless February 29 reminder uses the next leap day', () => {

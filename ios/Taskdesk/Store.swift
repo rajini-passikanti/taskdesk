@@ -124,6 +124,20 @@ final class Store: ObservableObject {
     enum Who: String, CaseIterable { case mine = "Mine", all = "Everyone" }
     @Published var who: Who = .mine { didSet { lists = nil } }
     var onlyMine: Bool { who != .all }
+    /// The person's own settings (GET /api/settings/personal), read with /api/me; nil until known (or on an older
+    /// server). The phone applies them as the web does (ListSettings): "Only my tasks" keeps the list on Mine and hides
+    /// the Mine / Everyone switch, Developer shows folders, places and Compact.
+    @Published var personal: PersonalSettings? {
+        didSet {
+            lists = nil
+            let w = ListSettings.who(pick: who, onlyMine: personal?.onlyMine == true)
+            if w != who { who = w }
+        }
+    }
+    /// The Mine / Everyone switch shows (a shared server, "Only my tasks" off).
+    var showsWho: Bool { ListSettings.showsWho(multiplayer: multiplayer, onlyMine: personal?.onlyMine == true) }
+    /// Optional features › Developer is on for the person.
+    var developer: Bool { ListSettings.developer(personal) }
     /// The refusal of an action (e.g. "Only Alice can archive this task."), shown once as an alert.
     @Published var notice: String?
     /// The to-do list's own to-dos and groups (server/todos.ts), loaded with the task list.
@@ -138,10 +152,10 @@ final class Store: ObservableObject {
     private var projectsAt: Date?
     /// A background call that failed after the screen already showed it (a new task that did not start).
     @Published var failure: String?
-    /// The text of a new task that did not start: the New task sheet opens with it again.
+    /// Dictated text that came while New task was closed: the New task sheet opens with it.
     var newTaskDraft: String?
-    /// That task's id: sent again with the same text, it keeps the id, so the server never starts it twice.
-    var newTaskDraftId: String?
+    /// New tasks that did not start (NewTaskDrafts.swift): the next empty New task opens with the first of them.
+    @Published var waitingDrafts: [WaitingDraft] = []
     /// What another app shared (the share sheet, ShareInbox.swift): "Share to…" (SharePicker.swift) opens with it, and
     /// New task or the picked task's chat takes its text and files.
     @Published var shared: SharedDraft?
@@ -243,7 +257,7 @@ final class Store: ObservableObject {
         move(from: old, to: p)
     }
 
-    /// Switches to a saved server (Settings › Updates and system, the switcher in the task list, a tap on another server's
+    /// Switches to a saved server (Settings › Environments › Connection › Your servers, the switcher in the task list, a tap on another server's
     /// notification). Every saved server keeps sending notifications; the new one is told again (a server on the
     /// Taskdesk network is registered only while the app is on it).
     func switchServer(_ id: String) {
@@ -306,7 +320,7 @@ final class Store: ObservableObject {
     /// Forgets what the app knew of the server it was on.
     private func wipe() {
         server = []; local = [:]; tasks = []; resetList(); listAt = nil; fullAt = nil; ListCache.clear(); ChatCache.clear()
-        me = nil; people = [:]
+        me = nil; people = [:]; personal = nil
         if !bots.isEmpty { bots = [] }
         if !ownTodos.isEmpty { ownTodos = [] }
         if !todoGroups.isEmpty { todoGroups = [] }
@@ -351,7 +365,7 @@ final class Store: ObservableObject {
         pair(Demo.pairing)
     }
 
-    /// Removes a saved server (Settings › Updates and system: swipe, or Disconnect for the current one). The current one removed:
+    /// Removes a saved server (Settings › Environments › Connection › Your servers: swipe, or Disconnect for the current one). The current one removed:
     /// the next saved server becomes current; the last one removed: the pairing screen, as before.
     /// `tellServer: false`: the server is not told to stop its notifications (a join with a computer's code of the same
     /// network, Store.join: the farewell would wait on the node the join replaces).
@@ -386,7 +400,7 @@ final class Store: ObservableObject {
         }
     }
 
-    /// Disconnect from the current server (Settings › Updates and system, Leave the demo).
+    /// Disconnect from the current server (Settings › Environments, Leave the demo).
     func unpair(tellServer: Bool = true) {
         guard let id = pairing?.id else { return }
         removeServer(id, tellServer: tellServer)
@@ -420,6 +434,7 @@ final class Store: ObservableObject {
             Host.isServer = m.multiplayer
             if m.multiplayer, let list = try? await api.people() { people = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }) }
             if m.multiplayer { await loadLogins() }
+            if let p = try? await api.personalSettings(), pairing == api.pairing, p != personal { personal = p }
             if let b = try? await api.serverBrowser() { serverBrowser = b.enabled && !b.profiles.isEmpty }
             withAnimation(.snappy) { publish() }
         } catch {
@@ -788,7 +803,9 @@ final class Store: ObservableObject {
         return v
     }
 
-    var needsInput: [TaskItem] { memo(\.needsInput) { Store.pinned(inView(.input).sorted { $0.listTime > $1.listTime }) } }
+    /// Newest first, then the server's urgency order ("Sort by urgency", ListSettings.rankFirst), priority tasks on top:
+    /// the web's order (App.tsx byTab: sort, rankFirst, priorityFirst).
+    var needsInput: [TaskItem] { memo(\.needsInput) { Store.pinned(ListSettings.rankFirst(inView(.input).sorted { $0.listTime > $1.listTime })) } }
     var working: [TaskItem] { memo(\.working) { Store.pinned(inView(.working).sorted { $0.listTime > $1.listTime }) } }
     /// Without the Bots between their runs: they are in the Bots section (web/view.ts botAway; the iPhone has no search).
     var workflows: [TaskItem] {

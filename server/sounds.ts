@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './store.ts';
+import { setAside } from './setaside.ts';
 
 export const SOUND_MAX = 1_000_000;
 export type Sound = { id: string; name: string; type: string; by?: string; at: number };
@@ -34,13 +35,11 @@ export function listSounds(data?: string): Sound[] {
   let list: unknown;
   try {
     list = JSON.parse(fs.readFileSync(indexFile(data), 'utf8'));
+    if (!Array.isArray(list)) throw new SyntaxError('not a list');
   } catch (e) {
-    // Only a missing list starts empty; a list that does not read must not be overwritten by the next add or remove,
-    // which would drop every sound the others added.
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw new Error(`The list of sounds does not read: ${(e as Error).message}`);
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') setAside(indexFile(data), e);
+    return [];
   }
-  if (!Array.isArray(list)) throw new Error('The list of sounds does not read: it is not a list.');
   return list.filter((s) => s && ID.test(s.id));
 }
 

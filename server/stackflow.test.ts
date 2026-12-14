@@ -64,6 +64,25 @@ test('picks reach the agent bundled after the grace time; undo before that sends
   assert.equal(flow.currentStack(t.id)!.cards[0].state, 'open');
 });
 
+test('picks by two people in one bundle name each person with their own pick and note', async () => {
+  sent.length = 0;
+  const t = store.createTask({ prompt: 'p', cwd: '/tmp', model: 'm' });
+  flow.changeStack(t.id, { title: 'Round', add: cards });
+  const ev = flow.currentStack(t.id)!;
+  const now = Date.now();
+  assert.ok(flow.pickCard(t.id, ev.id, { card: 'pr-1', option: 0, rev: 1, by: 'tim', note: 'ship it' }, now).ok);
+  assert.ok(flow.pickCard(t.id, ev.id, { card: 'pr-2', option: 1, rev: 1, by: 'janik', note: 'later' }, now).ok);
+  await flow.flushStacks(t.id, now + 20_000);
+  assert.equal(sent.length, 1);
+  const [, ...sections] = sent[0].text.split('\n[Decision stack ');
+  const tim = sections.find((x) => x.includes('Tim decided'))!;
+  const janik = sections.find((x) => x.includes('Janik decided'))!;
+  assert.match(tim, /\[pr-1\][\s\S]*Tim's note: ship it/);
+  assert.doesNotMatch(tim, /pr-2|later/);
+  assert.match(janik, /\[pr-2\][\s\S]*Janik's note: later/);
+  assert.doesNotMatch(janik, /pr-1|ship it/);
+});
+
 test('a second person gets a 409 with who decided first; a stale card a 409 too', () => {
   const t = store.createTask({ prompt: 'p', cwd: '/tmp', model: 'm' });
   flow.changeStack(t.id, { title: 'Round', add: cards });
@@ -105,4 +124,15 @@ test('archiving a workflow task closes its waiting stack', () => {
   store.updateTask(t.id, { status: 'archived', pending: null });
   assert.equal(flow.currentStack(t.id), undefined);
   assert.equal(store.getTask(t.id)!.asking, false);
+});
+
+test('status for a card of an older open stack reaches that stack after a fresh one', () => {
+  const t = store.createTask({ prompt: 'p', cwd: '/tmp', model: 'm' });
+  flow.changeStack(t.id, { title: 'Round 1', add: cards });
+  const first = flow.currentStack(t.id)!;
+  flow.changeStack(t.id, { title: 'Round 2', fresh: true, add: [{ id: 'pr-9', question: 'Merge #9?', options: [{ label: 'Merge' }] }] });
+  assert.ok(flow.pickCard(t.id, first.id, { card: 'pr-1', option: 0, rev: 1 }).ok);
+  const r = flow.changeStack(t.id, { status: [{ id: 'pr-1', state: 'running' }] });
+  assert.ok(!r.error, r.text);
+  assert.equal(flow.stacksOf(t.id)[0].cards.find((c) => c.id === 'pr-1')!.state, 'running');
 });

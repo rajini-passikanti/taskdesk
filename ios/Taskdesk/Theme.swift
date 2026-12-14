@@ -30,6 +30,21 @@ enum Palette {
     /// Swipe actions: iOS always draws their label white, so these stay dark in both modes (ink is near white in dark).
     static let swipe = Color(hex: 0x09090B, dark: 0x52525B)
     static let swipeQuiet = Color(hex: 0x52525B, dark: 0x3F3F46)
+
+    /// Settings › AI cost: each provider keeps one colour on its share bar and the day chart (web/css/ai-cost.css
+    /// `--pv-*`, the same set, validated for colour vision deficiencies in light and dark). Never a status colour.
+    static func provider(_ kind: String) -> Color {
+        switch kind {
+        case "claude": return Color(hex: 0xF47230, dark: 0xE76624)
+        case "codex": return Color(hex: 0x257DE0, dark: 0x338CED)
+        case "antigravity": return Color(hex: 0x00B894, dark: 0x00A888)
+        case "openrouter": return Color(hex: 0x6A4CE2, dark: 0x9887EF)
+        case "anthropic": return Color(hex: 0xF2A600, dark: 0xD28E05)
+        case "ollama": return Color(hex: 0xEE7FAC, dark: 0xE24D8B)
+        case "lmstudio": return Color(hex: 0x008A17, dark: 0x0AAC23)
+        default: return inkFaint
+        }
+    }
 }
 
 extension Color {
@@ -189,7 +204,7 @@ struct PressableStyle: ButtonStyle {
 }
 
 /// Link chips like the Mac app.
-/// A card's links. A tap follows Settings › Tasks and replies › Open links in (the root's openURL, InAppBrowser.swift).
+/// A card's links. A tap follows Settings › App › Links › Open links in (the root's openURL, InAppBrowser.swift).
 struct LinkChips: View {
     let links: [LinkItem]
     var body: some View {
@@ -207,7 +222,7 @@ struct LinkChips: View {
                             .overlay(Capsule().strokeBorder(Palette.line, lineWidth: 1))
                             .foregroundStyle(Palette.ink)
                         }
-                        .contextMenu { LinkMenu(url: u) } // the other way than Settings › Tasks and replies › Open links in, or Copy
+                        .contextMenu { LinkMenu(url: u) } // the other way than Settings › App › Links › Open links in, or Copy
                     }
                 }
             }
@@ -320,7 +335,7 @@ struct OfflineNote: View {
 
 /// Transition banner: this phone reaches the server over Tailscale, which the next release drops; says to join the
 /// Taskdesk network (ServerInfo.tailscaleNotice). In a box like OfflineNote, at the top of the task list and of
-/// Settings › Updates and system. Remove with the Tailscale code (TAS-298).
+/// Settings › Environments. Remove with the Tailscale code (TAS-298).
 struct TailscaleNote: View {
     var text: String
     var body: some View {

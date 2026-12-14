@@ -12,7 +12,7 @@ export type FeatureUse = Partial<Record<Feature, boolean>>;
 
 // The labels and abouts stay English here (ids for the switches); Settings › Optional features translates them at render.
 export const FEATURES: { id: Feature; label: string; about: string }[] = [
-  { id: 'developer', label: 'Developer', about: 'Folders and branches on New task, the terminal, code changes, places, the machine list and model details' }, // i18n-ignore (translated at render)
+  { id: 'developer', label: 'Developer tools', about: 'Folders and branches on New task, the terminal, code changes, places, the machine list and model details' }, // i18n-ignore (translated at render)
   { id: 'inbox', label: 'Inbox', about: 'Mail and chats other people send you, sorted and drafted by agents (G M)' }, // i18n-ignore (translated at render)
   { id: 'assistant', label: 'Personal assistant', about: 'Talk to your agent from WhatsApp, Telegram, Slack, Discord or email' }, // i18n-ignore (translated at render)
   { id: 'passwords', label: 'Passwords', about: "Taskdesk's own vaults: logins, cards and passkeys for agents and your phone" }, // i18n-ignore (translated at render)
@@ -45,10 +45,12 @@ export function featuresOf(v: unknown): FeatureSettings {
   return out;
 }
 
-/** Settings › Passwords and keys on a server: always listed, also while the feature is off (before the first vault), so there
- *  is always a way to make the first vault; opening it turns the feature on (App.tsx). "Off" shows next to it until
- *  then. Never on a computer's own service: Taskdesk's vaults live on a server (routes/passwords.ts). */
-export function passwordsEntry(server: boolean, on: boolean): { state?: string } | null {
-  if (!server) return null;
+/** Settings › Passwords and keys is always listed: Keys is a page inside it on every app (web/settings.cases.json), and
+ *  on a server the page is where the first vault is made, with the Passwords switch on top. "Off" shows next to it on
+ *  a server while the feature is off (before the first vault); opening the page does not turn it on, its switch does.
+ *  A computer's own service has no vaults (they live on a server, routes/passwords.ts), so no "Off" there: the page
+ *  holds Keys and says where website logins work. */
+export function passwordsEntry(server: boolean, on: boolean): { state?: string } {
+  if (!server) return {};
   return on ? {} : { state: 'Off' };
 }

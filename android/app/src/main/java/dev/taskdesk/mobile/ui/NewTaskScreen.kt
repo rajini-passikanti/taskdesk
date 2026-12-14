@@ -77,6 +77,9 @@ fun NewTaskScreen(
     voiceOn: Boolean,
     shared: Store.Shared?,
     incognitoOn: Boolean = false,
+    /** Developer (Settings › Optional features, PersonalPrefs.developer): off, no Folder, Runs on or Model here; the task
+     *  starts with the Automatic folder, the default place and the default model (web NewSession `developer`). */
+    developer: Boolean = true,
     onBack: () -> Unit,
     onDictate: (ByteArray, (String) -> Unit) -> Unit,
     onStart: (NewTask) -> Unit,
@@ -84,6 +87,8 @@ fun NewTaskScreen(
     onOpenTask: (String) -> Unit = {},
     /** New task in a project (a project heading or page): the title names it and the task goes into it. */
     project: dev.taskdesk.mobile.Project? = null,
+    /** More new tasks that did not start wait for the next New task (web NewSession's hint). */
+    moreWaiting: Boolean = false,
 ) {
     val p = LocalPalette.current
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -100,6 +105,10 @@ fun NewTaskScreen(
     // "auto": Taskdesk picks the folder from the task, or makes a new one. The default for every new task.
     var cwd by rememberSaveable { mutableStateOf(NewTask.AUTO) }
     var place by rememberSaveable { mutableStateOf<String?>(null) }
+    // Developer off: what is sent, whatever was picked before the switch went off.
+    val sendCwd = if (developer) cwd else NewTask.AUTO
+    val sendModel = if (developer) model else ""
+    val sendTraits = if (developer) traits else emptyMap()
     // Incognito: the agent runs in an empty box and knows nothing of the person. No folder, no place.
     var incognito by rememberSaveable { mutableStateOf(false) }
     val sorted = folders.sortedWith(compareBy<Folder> { if (it.recent) 0 else 1 }.thenBy { it.name.lowercase() })
@@ -131,7 +140,7 @@ fun NewTaskScreen(
             if (r != null) {
                 RecordingBar(r, rec.level, onCancel = rec::done,
                     onText = { wav -> rec.done(); onDictate(wav) { t -> if (t.isNotBlank()) prompt = if (prompt.isBlank()) t else prompt.trimEnd() + " " + t } },
-                    onSend = { wav -> rec.done(); onStart(NewTask(prompt, cwd, place, model, files, wav, incognito && incognitoOn && project == null, traits, project?.id)) }, live = rec.live)
+                    onSend = { wav -> rec.done(); onStart(NewTask(prompt, sendCwd, place, sendModel, files, wav, incognito && incognitoOn && project == null, sendTraits, project?.id)) }, live = rec.live)
             } else {
                 OutlinedTextField(
                     value = prompt,
@@ -159,7 +168,7 @@ fun NewTaskScreen(
                     Switch(incognito, { incognito = it })
                 }
             }
-            if (!(incognito && incognitoOn && project == null)) {
+            if (developer && !(incognito && incognitoOn && project == null)) {
                 Picker(tr("Folder"), listOf(NewTask.AUTO to tr("Automatic")) + sorted.map { it.path to it.name.ifBlank { it.path } }, cwd) { cwd = it }
                 val projectCwd = project?.cwd?.takeIf { it.isNotBlank() }
                 if (cwd == NewTask.AUTO) Text(
@@ -170,8 +179,9 @@ fun NewTaskScreen(
                 ModelField(model, traits, models, providers) { picking = true }
             }
             if (offline) Text(tr("Offline · view only"), color = p.inkFaint, style = MaterialTheme.typography.bodySmall)
-            if (error != null) Text(error, color = p.danger, style = MaterialTheme.typography.bodySmall)
-            Button(onClick = { onStart(NewTask(prompt, cwd, place, model, files, null, incognito && incognitoOn && project == null, traits, project?.id)) }, enabled = (prompt.isNotBlank() || files.isNotEmpty()) && cwd.isNotBlank() && !sending && !offline, modifier = Modifier.fillMaxWidth()) {
+            (error ?: shared?.why)?.let { Text(it, color = p.danger, style = MaterialTheme.typography.bodySmall) }
+            if (moreWaiting) Text(if (prompt.isBlank()) tr("Reopen New task to recover the saved draft.") else tr("Send or clear this draft, then reopen New task to recover the previous one."), color = p.inkMuted, style = MaterialTheme.typography.bodySmall)
+            Button(onClick = { onStart(NewTask(prompt, sendCwd, place, sendModel, files, null, incognito && incognitoOn && project == null, sendTraits, project?.id)) }, enabled = (prompt.isNotBlank() || files.isNotEmpty()) && sendCwd.isNotBlank() && !sending && !offline, modifier = Modifier.fillMaxWidth()) {
                 Text(if (sending) tr("Starting…") else tr("Start##verb"))
             }
         }

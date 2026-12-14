@@ -22,7 +22,8 @@ OUT="$ROOT/ios-shots"; DATA="$(mktemp -d)"; IP="${SHOTS_IP:-100.64.0.11}"; PORT=
 # Android's. Named store-*; store/compose.py frames them.
 # SHOTS_ONLY=german for the app in German (the person's setting `language`), shots named de-*.
 # SHOTS_ONLY=projects for the list in projects and a project's page (on the in-app demo).
-# SHOTS_ONLY=settings for the Settings tab, its Tasks and replies and Profile pages, and Settings in dark mode.
+# SHOTS_ONLY=environments for Settings › Environments as a map.
+# SHOTS_ONLY=settings for the Settings tab, its Sessions and Profile pages, and Settings in dark mode.
 mkdir -p "$OUT" "$DATA/events"
 # The person's settings. Always a finished welcome tour (onboardedAt) and a name: without them the app puts the
 # tour ("What should Taskdesk call you?", OnboardingGate in OnboardingView.swift) over every shot.
@@ -485,7 +486,7 @@ if [ "${SHOTS_ONLY:-}" = german ]; then
   shot de-8-preview-new 10 -demoOpen demo-preview -previewSeenSince 0
   kill %1 2>/dev/null || true; exit 0
 fi
-# SHOTS_ONLY=settings: the Settings tab, Tasks and replies, Profile, and the Settings tab in dark mode.
+# SHOTS_ONLY=settings: the Settings tab, Sessions, Profile, and the Settings tab in dark mode.
 if [ "${SHOTS_ONLY:-}" = settings ]; then
   shot 4b-settings 8 -demoSettings 1
   shot 4c-settings-behavior 8 -demoSettings 1 -demoBehavior 1 -linksInApp 1
@@ -493,6 +494,11 @@ if [ "${SHOTS_ONLY:-}" = settings ]; then
   xcrun simctl ui "$DEV" appearance dark
   shot 65-dark-settings 8 -demoSettings 1
   xcrun simctl ui "$DEV" appearance light
+  kill %1 2>/dev/null || true; exit 0
+fi
+# SHOTS_ONLY=environments: Settings › Environments as a map (the demo places: this server, a linked computer, an SSH machine, an offline one).
+if [ "${SHOTS_ONLY:-}" = environments ]; then
+  shot 93-environments-map 10 -demoSettings 1 -demoEnvironments 1
   kill %1 2>/dev/null || true; exit 0
 fi
 if [ "${SHOTS_ONLY:-}" = workingchip ]; then

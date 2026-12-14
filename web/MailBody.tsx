@@ -5,7 +5,7 @@
 // Quoted earlier mail, the signature and the footer after the sign-off fold behind "···" (rules in mailview.ts).
 // Plain-text mail (and Slack) shows with links and the same fold.
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import { isSignoff, linkify, proxyCss, styledHtml, trimText } from "./mailview.ts";
+import { isProse, isSignoff, linkify, proxyCss, styledHtml, trimText } from "./mailview.ts";
 import { useT } from "./i18n.ts";
 import { Button } from "./ui.tsx";
 
@@ -116,11 +116,14 @@ export function prepareHtml(html: string, images: Record<string, string> = {}, o
     range.setEnd(body, body.childNodes.length);
     const tail = range.cloneContents();
     const tailText = (tail.textContent ?? "").trim();
+    // Its first line as the person sees it: up to the next block or <br> (a line break in the HTML's source is a space).
+    tail.querySelectorAll("br, div, p, table, tr, td, th, ul, ol, li, hr, h1, h2, h3, h4, h5, h6").forEach((e) => (e.before("\u2028"), e.after("\u2028")));
+    const next = (tail.textContent ?? "").split("\u2028").find((l) => l.trim()) ?? "";
     const beforeRange = doc.createRange();
     beforeRange.setStart(body, 0);
     beforeRange.setEndBefore(sign);
     const beforeText = (beforeRange.toString() ?? "").trim();
-    if (tailText && tailText.length < 1500 && beforeText.length >= 2) {
+    if (tailText && tailText.length < 1500 && beforeText.length >= 2 && !isProse(next)) {
       const frag = range.extractContents();
       const box = doc.createElement("div");
       box.appendChild(frag);

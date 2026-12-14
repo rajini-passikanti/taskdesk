@@ -88,6 +88,16 @@ export const isSignoff = (line: string) => {
   return l.length <= 40 && (SIGNOFF.test(l) || signoffWithName(l));
 };
 
+/** Whether the line below a sign-off goes on with the message ("Could you send it by Friday?") and starts no signature:
+ *  a name, title or company has hardly any lower-case words ("Jane Doe, Head of Sales"). "iPhone", "e:" and addresses
+ *  are no words here, and a "> " line is a quote. */
+export const isProse = (line: string) => {
+  const l = line.trim();
+  if (l.startsWith(">")) return false;
+  const lower = l.split(/\s+/).filter((w) => /^\p{Ll}[\p{Ll}'’-]+[,.;:!?]*$/u.test(w)).length;
+  return lower >= 3 || (lower > 0 && /[.?!]$/.test(l));
+};
+
 /** A plain-text mail as Superhuman shows it: the body up to the sign-off (or the "-- " signature line), the rest
  *  (signature, footer) behind "···". Lines like `[cid:image007.png@…]` (an inline image the text cannot show) go. */
 export function trimText(text: string): { body: string; rest: string } {
@@ -99,12 +109,13 @@ export function trimText(text: string): { body: string; rest: string } {
   const dash = lines.findIndex((l) => l === "-- " || l === "--");
   if (dash > 0) cut = dash;
   else {
-    // The last sign-off with some text before it and a short tail after it (a sign-off in the middle is not the end).
+    // The last sign-off with some text before it and a short tail after it (a sign-off in the middle is not the end:
+    // "Thanks!" and then the question).
     for (let i = lines.length - 1; i > 0; i--) {
       if (!isSignoff(lines[i])) continue;
       const before = content(lines.slice(0, i));
       const after = lines.slice(i + 1).filter((l) => l.trim());
-      if (before.length >= 2 && after.length && after.length <= 25) cut = i + 1;
+      if (before.length >= 2 && after.length && after.length <= 25 && !isProse(after[0])) cut = i + 1;
       break;
     }
   }
@@ -114,6 +125,12 @@ export function trimText(text: string): { body: string; rest: string } {
 
 export type Seg = { text: string; href?: string };
 
+// A web address in plain text. Brackets count after the host and in pairs ("…/wiki/Mercury_(planet)"), so the ")" of
+// "(see https://example.com/x)" and the "(" of "https://example.com(new)" stay text, like the punctuation after it.
+const PAIR = String.raw`\((?:[^\s<>()]|\([^\s<>()]*\))*\)`;
+const URL_END = String.raw`[^\s<>().,;:!?'"’”]`;
+const WEB_URL = String.raw`https?:\/\/(?:[^\s<>()/?#]+[/?#](?:[^\s<>()]|${PAIR})*(?:${URL_END}|${PAIR})|[^\s<>()]+${URL_END})`;
+
 /** Plain text with its links: URLs and addresses become links, and Outlook's `Name<mailto:x>` / `text<https://…>`
  *  becomes the name (from a mention's @, else the last word) as the link, without the raw address. */
 export function linkify(text: string): Seg[] {
@@ -121,7 +138,7 @@ export function linkify(text: string): Seg[] {
   const out: Seg[] = [];
   const plain = (t: string) => {
     if (!t) return;
-    const re = /(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"’”])|([\w.+-]+@[\w-]+(?:\.[\w-]+)+)/g;
+    const re = new RegExp(`(${WEB_URL})|([\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+)`, "g");
     let last = 0;
     for (const m of t.matchAll(re)) {
       const i = m.index ?? 0;

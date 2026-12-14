@@ -35,7 +35,7 @@ test('Antigravity runs on other places only when moved there (not Codex), and ke
   assert.equal(engineOf(agy), 'antigravity');
   assert.equal(elsewhereProblem(agy, 'Build box', 'This Mac', true), null);
   assert.equal(runsElsewhere(agy), false);
-  assert.match(elsewhereProblem(codex, 'Build box', 'This Mac', true) ?? '', /runs only on This Mac/);
+  assert.match(elsewhereProblem(codex, 'Build box', 'This Mac', true) ?? '', /runs only on this Mac/);
   assert.deepEqual(KINDS.antigravity.models, ['']);
   assert.equal(KINDS.antigravity.keyOptional, true);
 });

@@ -259,7 +259,7 @@ test('an open connector: no sign-in; one made anyway is used; a 401 later makes 
     assert.equal(gw.isOpen(store.connectors().op, l), false)
     assert.equal(gw.loginState(l), 'needs-login', 'shown as a connector to sign in')
     // A sign-in made later replaces the entry: the token is used from then on.
-    store.saveLogin('op', { serverUrl: s.url, clientId: 'cid', accessToken: 'tok', expiresAt: Date.now() + 3600e3 })
+    store.saveLogin('op', { serverUrl: store.connectors().op.url, clientId: 'cid', accessToken: 'tok', expiresAt: Date.now() + 3600e3 })
     assert.equal(gw.isOpen(store.connectors().op, store.logins().op), false)
     s.seen.length = 0
     await post(`${base}/mcp/op`, { jsonrpc: '2.0', id: 3, method: 'ping' })
@@ -878,6 +878,71 @@ test('a connector at "Asks you": not listed; without an approval only its tool l
   }
 })
 
+test('forged approval headers from a non-loopback address (e.g. Tailscale) are ignored for "Asks you" and protected connectors', async () => {
+  const { Readable } = await import('node:stream')
+  const { g } = await start(
+    {
+      asks: { type: 'stdio', command: process.execPath, args: [fakeServer], level: 'approval' },
+      priv: { type: 'stdio', command: 'x', protected: { provider: 'microsoft', email: 'a@b.example' } },
+    },
+    { runCommand: () => [process.execPath, protFake] },
+  )
+  const invoke = (remoteAddress, url, body, extraHeaders = {}) =>
+    new Promise((resolve, reject) => {
+      const payload = Buffer.from(JSON.stringify(body))
+      const req = Readable.from([payload])
+      req.method = 'POST'
+      req.url = url
+      req.headers = {
+        authorization: `Bearer ${TOKEN}`,
+        'content-type': 'application/json',
+        ...extraHeaders,
+      }
+      req.socket = { remoteAddress }
+      let status = 200
+      const chunks = []
+      const res = {
+        headersSent: false,
+        writeHead(code) {
+          status = code
+          this.headersSent = true
+        },
+        end(chunk) {
+          if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)))
+          resolve({ status, json: JSON.parse(Buffer.concat(chunks).toString('utf8')) })
+        },
+        destroy(err) {
+          reject(err ?? new Error('destroyed'))
+        },
+      }
+      g.servers[0].emit('request', req, res)
+    })
+  try {
+    const forged = {
+      'x-taskdesk-grant': 'grant_forged01',
+      'x-taskdesk-grant-token': 'k'.repeat(40),
+      'x-taskdesk-grant-mode': 'write',
+      'x-taskdesk-grant-expires': String(Date.now() + 60_000),
+    }
+    const call = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'echo', arguments: { text: 'hi' } } }
+    // From a Tailscale peer: forged approval headers must be ignored for "Asks you" connectors.
+    const asksRemote = await invoke('100.64.0.5', '/u/alice/mcp/asks', call, forged)
+    assert.match(asksRemote.json.error?.message ?? '', /asks you first/)
+    // From a Tailscale peer: forged approval headers must also be ignored for protected connectors.
+    const privRemote = await invoke('100.64.0.5', '/u/alice/mcp/priv', { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'peek', arguments: {} } }, forged)
+    assert.match(privRemote.json.error?.message ?? '', /asks you first/)
+    // From a Tailscale peer: /grant endpoint still returns 403.
+    const grantRemote = await invoke('100.64.0.5', '/u/alice/grant', { id: 'grant_forged01' })
+    assert.equal(grantRemote.status, 403)
+    // From loopback: the same approval headers work on "Asks you".
+    const asksLocal = await invoke('127.0.0.1', '/u/alice/mcp/asks', call, forged)
+    assert.equal(asksLocal.json.error, undefined)
+    assert.ok(asksLocal.json.result)
+  } finally {
+    await g.close()
+  }
+})
+
 test('ensureToken: a server set up without a Mac makes its own gateway key, once; never without a gateway of its own', () => {
   let kept = null
   const store = { get: () => kept, set: v => (kept = v) }
@@ -956,7 +1021,7 @@ readline.createInterface({ input: process.stdin }).on('line', l => {
 
 test('accessToken: failedToken refreshes once across concurrent and sequential 401s, handles non-rotating tokens and undefined expiresAt', async () => {
   const dir = fs.mkdtempSync(path.join(root, 'tok-'))
-  let login = { accessToken: 'old-tok', refreshToken: 'rt-1', clientId: 'cid', expiresAt: Date.now() + 300_000, serverUrl: 'https://auth.example.com' }
+  let login = { accessToken: 'old-tok', refreshToken: 'rt-1', clientId: 'cid', expiresAt: Date.now() + 300_000, serverUrl: 'https://svc.example.com/mcp' }
   const store = {
     name: 'alice',
     dir,
@@ -1022,8 +1087,8 @@ test('sealedCall: concurrent refreshes for two approvals are isolated by per-gra
     { f },
   )
   try {
-    gw.takeCred('alice', { id: 'grant_isoA', token: 'a'.repeat(20), name: 'iso', cred: { logins: { accessToken: 'old-A', refreshToken: 'rt-A', clientId: 'cid', expiresAt: Date.now() + 300_000, serverUrl: 'https://iso.example.com' } }, until: Date.now() + 60_000 })
-    gw.takeCred('alice', { id: 'grant_isoB', token: 'b'.repeat(20), name: 'iso', cred: { logins: { accessToken: 'old-B', refreshToken: 'rt-B', clientId: 'cid', expiresAt: Date.now() + 300_000, serverUrl: 'https://iso.example.com' } }, until: Date.now() + 60_000 })
+    gw.takeCred('alice', { id: 'grant_isoA', token: 'a'.repeat(20), name: 'iso', cred: { logins: { accessToken: 'old-A', refreshToken: 'rt-A', clientId: 'cid', expiresAt: Date.now() + 300_000, serverUrl: 'https://iso.example.com/mcp' } }, until: Date.now() + 60_000 })
+    gw.takeCred('alice', { id: 'grant_isoB', token: 'b'.repeat(20), name: 'iso', cred: { logins: { accessToken: 'old-B', refreshToken: 'rt-B', clientId: 'cid', expiresAt: Date.now() + 300_000, serverUrl: 'https://iso.example.com/mcp' } }, until: Date.now() + 60_000 })
     const callA = post(`${u}/mcp/iso`, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'x' } }, TOKEN, { 'x-taskdesk-grant': 'grant_isoA', 'x-taskdesk-grant-token': 'a'.repeat(20), 'x-taskdesk-grant-mode': 'write' })
     const callB = post(`${u}/mcp/iso`, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'x' } }, TOKEN, { 'x-taskdesk-grant': 'grant_isoB', 'x-taskdesk-grant-token': 'b'.repeat(20), 'x-taskdesk-grant-mode': 'write' })
     // Grant B finishes while Grant A's refresh is still gated, proving separate refresh keys.
@@ -1063,4 +1128,34 @@ test('gateway login: finishing one sign-in keeps another one that started meanwh
   assert.equal((await gw.finishLogin(back(b), { f })).connector, 'beta')
   const left = JSON.parse(fs.readFileSync(gw.PENDING, 'utf8'))
   assert.ok(!left[a.state] && !left[b.state])
+})
+
+test("a connector's sign-in goes with it: gone after remove, never handed to another address under its name", async () => {
+  const s = await loginService()
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ckgone-')))
+  const cdir = path.join(home, '.config', 'taskdesk')
+  fs.mkdirSync(cdir, { recursive: true })
+  fs.writeFileSync(path.join(home, 'claude'), '#!/bin/sh\n', { mode: 0o755 })
+  const env = { ...process.env, HOME: home, TASKDESK_KIT_HOME: cdir, TASKDESK_KIT_SECRETS: 'file', PATH: `${home}:/usr/bin:/bin` }
+  const kit = (...args) => new Promise(resolve => require_spawn(process.execPath, [BIN, ...args], { env, stdio: 'ignore' }).on('exit', resolve))
+  const file = path.join(cdir, 'gateway-logins.json')
+  const login = { serverUrl: 'https://a.example.com/mcp', clientId: 'cid', accessToken: 'at', refreshToken: 'rt' }
+  const signedIn = l => fs.writeFileSync(file, JSON.stringify({ acme: l, other: login }))
+  const saved = () => JSON.parse(fs.readFileSync(file, 'utf8'))
+  try {
+    fs.writeFileSync(path.join(cdir, 'connectors.json'), JSON.stringify({ connectors: { acme: { source: 'url', type: 'http', url: login.serverUrl, login: 'login' } } }))
+    signedIn(login)
+    assert.equal(await kit('remove', 'acme'), 0)
+    assert.deepEqual(saved(), { other: login }, 'gone with its connector, the others stay')
+    // Another address takes the name while a sign-in for the first one is saved (an add over the old connector).
+    signedIn(login)
+    assert.equal(await kit('add', s.url, '--name', 'acme'), 0)
+    assert.equal(saved().acme, undefined, 'not handed to the other address')
+    // Added again at the same address: the sign-in stays.
+    signedIn({ ...login, serverUrl: s.url })
+    assert.equal(await kit('add', s.url, '--name', 'acme'), 0)
+    assert.equal(saved().acme.accessToken, 'at')
+  } finally {
+    await s.close()
+  }
 })

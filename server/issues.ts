@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DATA_DIR, broadcast, eventsLoaded, getEvents, getTask, listTasks, onChange, patchEvent, type ChatEvent, type Task } from './store.ts';
+import { setAside } from './setaside.ts';
 import { isMultiplayer, listPeople } from './people.ts';
 import { dueZone, personZone } from './cronzone.ts';
 import { cleanDue, cleanGroupName, cleanRemind, nextColor, pastFires, type Zone } from '../web/todos.ts';
@@ -93,11 +94,9 @@ function load(): File {
   let raw: Partial<File>;
   try {
     raw = JSON.parse(text) as Partial<File>;
-  } catch {
-    // A broken file stays next to it (never overwritten); the tracker starts again from the old to-dos.
-    const aside = `${FILE()}.broken-${Date.now()}`;
-    fs.renameSync(FILE(), aside);
-    console.error(`[issues] issues.json did not read as JSON; kept as ${path.basename(aside)}`);
+  } catch (e) {
+    // Kept aside; the tracker starts again from the old to-dos.
+    setAside(FILE(), e);
     return load();
   }
   cache = { version: 1, issues: Array.isArray(raw.issues) ? raw.issues : [], groups: Array.isArray(raw.groups) ? raw.groups : [], labels: Array.isArray(raw.labels) ? raw.labels : [], seq: raw.seq ?? {} };

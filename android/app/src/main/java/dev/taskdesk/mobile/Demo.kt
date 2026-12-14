@@ -22,6 +22,8 @@ object Demo {
     const val HOST = "demo.taskdesk.invalid"
     private const val S = "/home/alice/Source/"
     private const val WORK_MS = 6_000L
+    /** How long the demo agent takes to answer a question on a card (tests set 0). */
+    internal var answerMs = 2_500L
     /** The demo's task files (`/preview/…`) load from the app itself under this address; nothing goes out. */
     const val PREVIEW_BASE = "https://demo.taskdesk.invalid"
 
@@ -58,6 +60,8 @@ object Demo {
         /** The people of the demo's Bots (GET /api/people): the Bot sheet shows its People and Owner rows with them. */
         val people = listOf(mapOf("id" to "demo", "name" to "Alice"), mapOf("id" to "td-bob", "name" to "Bob"), mapOf("id" to "td-carol", "name" to "Carol"))
         val workUntil = mutableMapOf<String, Long>()
+        /** Questions on cards the demo agent answers soon (question id → when), as server/cardqa.ts's card_answer. */
+        val answerAt = mutableMapOf<String, Long>()
         /** The demo person's projects (GET /api/projects): the list groups its chats under them. */
         val projects = listOf<Obj>(
             mutableMapOf("id" to "p-launch", "name" to "Launch", "cwd" to S + "web-app", "icon" to "star", "color" to "green",
@@ -259,14 +263,16 @@ object Demo {
     fun reset() { synchronized(this) { state = State(System.currentTimeMillis()) } }
 
     /** One call of the phone listener, answered here: the JSON text the server would send. */
-    /** Settings › Tasks and replies: the person's own switches (the demo keeps them with the person). */
+    /** Settings › Sessions: the person's own switches (the demo keeps them with the person). */
     private fun personal(s: State): Map<String, Any?> = mapOf(
         "smartOrder" to (s.me["smartOrder"] ?: false), "bots" to (s.me["bots"] ?: true), "onlyMine" to (s.me["onlyMine"] ?: false),
         "sameTask" to (s.me["sameTask"] ?: false), "quietFyi" to (s.me["quietFyi"] ?: true), "fullContext" to (s.me["fullContext"] ?: false),
         "defaultFolder" to s.me["defaultFolder"],
+        // Optional features (PersonalPrefs.developer): the demo shows the Developer parts (folders, places, the model).
+        "features" to (s.me["features"] ?: emptyMap<String, Boolean>()), "gitSeen" to true,
     )
 
-    /** Settings › Dictation: languages, dictionary and snippets of the demo person. */
+    /** Settings › Voice: languages, dictionary and snippets of the demo person. */
     private fun speechPrefs(s: State): Map<String, Any?> = mapOf(
         "languages" to (s.me["speech.languages"] ?: emptyList<String>()), "words" to (s.me["speech.words"] ?: emptyList<Any>()), "snippets" to (s.me["speech.snippets"] ?: emptyList<Any>()),
     )
@@ -275,6 +281,7 @@ object Demo {
         val s = state ?: State(System.currentTimeMillis()).also { state = it }
         val now = System.currentTimeMillis()
         finishWork(s, now)
+        answerQuestions(s, now)
         val url = path.substringBefore('?')
         val p = url.split('/').filter { it.isNotEmpty() }
         if (method == "GET") {
@@ -503,10 +510,20 @@ object Demo {
                     else -> work()
                 }
             }
-            "explain" -> {
-                val i = (b["index"] as? Number)?.toInt() ?: 0
-                list.add(mutableMapOf("id" to "x${++s.n}", "at" to now, "kind" to "assistant",
-                    "text" to "Option ${i + 1}, in more detail: on your own Taskdesk the agent explains its option here, and the card stays open until you pick one."))
+            // "?" on an option, a next step or a stack card (server/cardqaflow.ts askOnCard): the question goes onto the
+            // card, nothing is picked, and the demo agent answers into the card a moment later (answerQuestions).
+            "explain", "stack-ask" -> {
+                val stack = p[3] == "stack-ask"
+                val ev = list.firstOrNull { it["id"] == (if (stack) b["stack"] else b["cardId"]) } ?: return OK
+                @Suppress("UNCHECKED_CAST") val holder: Obj = if (stack) ((ev["cards"] as? List<Obj>)?.firstOrNull { it["id"] == b["card"] } ?: return OK) else ev
+                val i = (b["index"] as? Number)?.toInt()
+                @Suppress("UNCHECKED_CAST") val items = (if (ev["kind"] == "done") ev["nextSteps"] else holder["options"]) as? List<Obj>
+                val label = i?.let { items?.getOrNull(it)?.get("label") as? String }
+                val q = (b["text"] as? String)?.trim().orEmpty().ifEmpty { if (label != null) "Explain \"$label\" before I decide." else "Explain this card before I decide." }
+                val qid = "q-${++s.n}"
+                @Suppress("UNCHECKED_CAST") val qa = (holder["qa"] as? List<Obj>).orEmpty()
+                holder["qa"] = qa + mutableMapOf<String, Any?>("id" to qid, "q" to q, "option" to i, "by" to "demo", "at" to now.toDouble())
+                s.answerAt[qid] = now + answerMs
             }
             "archive" -> t.putAll(mapOf("status" to "archived", "pending" to null, "busy" to false, "archivedAt" to now))
             "unarchive" -> t.putAll(mapOf("status" to "input", "pending" to "done", "archivedAt" to null))
@@ -546,6 +563,25 @@ object Demo {
         return id
     }
 
+    /** Questions on cards whose time came get the demo agent's answer inside the card. */
+    private fun answerQuestions(s: State, now: Long) {
+        if (s.answerAt.values.none { it <= now }) return
+        @Suppress("UNCHECKED_CAST")
+        fun holders(e: Obj): List<Obj> = listOf(e) + ((e["cards"] as? List<Obj>).orEmpty())
+        for ((tid, list) in s.events) for (e in list) for (h in holders(e)) {
+            @Suppress("UNCHECKED_CAST") val qa = h["qa"] as? List<Obj> ?: continue
+            if (qa.none { (s.answerAt[it["id"]] ?: Long.MAX_VALUE) <= now }) continue
+            h["qa"] = qa.map { q ->
+                val due = s.answerAt[q["id"]]
+                if (due == null || due > now) q else {
+                    s.answerAt.remove(q["id"])
+                    q.toMutableMap().apply { put("a", "In the demo nothing runs, so this is a sample answer. On your own Taskdesk the agent answers your question right here in the card, with a screenshot when that shows it better, and the card stays open until you decide."); put("aAt", now.toDouble()) }
+                }
+            }
+            s.tasks.firstOrNull { it["id"] == tid }?.set("updatedAt", now)
+        }
+    }
+
     /** A task whose demo work is over comes back with a done card, as an agent would. */
     private fun finishWork(s: State, now: Long) {
         for ((id, until) in s.workUntil.toMap()) {
@@ -563,37 +599,37 @@ object Demo {
         }
     }
 
-    /** Settings › Usage and costs in the demo: a week of sample numbers (one person, one Claude account on Max). */
+    /** Settings › AI cost in the demo: a week of sample numbers (three people, a Claude account on Max, a little
+     *  OpenRouter pay per use and a local model). */
     private fun usage(now: Long): String {
-        val days = (6 downTo 0).map { i -> java.time.LocalDate.now().minusDays(i.toLong()).toString() }
-        val costs = listOf(31.0, 44.5, 27.2, 52.8, 38.1, 61.4, 22.9)
-        fun share(id: String, label: String, cost: Double, calls: Int) = mapOf("id" to id, "label" to label, "cost" to cost, "share" to cost / 278.0, "calls" to calls)
+        val days = (7 downTo 0).map { i -> java.time.LocalDate.now(java.time.ZoneOffset.UTC).minusDays(i.toLong()).toString() }
+        val perUse = listOf(0.2, 0.6, 0.0, 0.9, 0.4, 0.8, 0.3, 0.2)
+        // The work per day at API prices: it moves with what was done (the plan's fee would be flat).
+        val claude = listOf(31.0, 44.5, 27.2, 52.8, 38.1, 61.4, 22.9, 18.1)
+        fun share(id: String, label: String, cost: Double) = mapOf("id" to id, "label" to label, "cost" to cost, "share" to cost / 299.4)
         return encode(mapOf(
-            "from" to now - 7 * 86_400_000L, "to" to now, "days" to 7, "scope" to "mine",
-            "total" to mapOf("cost" to 278.0, "paid" to 46.6, "perUse" to 0.0, "subscriptions" to 46.6, "calls" to 3120, "tokens" to 0),
+            "from" to now - 7 * 86_400_000L, "to" to now, "days" to 7, "scope" to "all",
+            "total" to mapOf("cost" to 278.0, "paid" to 50.0, "perUse" to 3.4, "subscriptions" to 46.6, "calls" to 3120, "tokens" to 0),
             "fees" to listOf(mapOf("id" to "a1", "vendor" to "claude", "label" to "Claude subscription", "plan" to "max_20x", "planName" to "Max 20x", "source" to "api", "monthly" to 200.0, "inPeriod" to 46.6)),
             "feesEditable" to true,
             "plans" to mapOf("claude" to mapOf("list" to listOf<Any>(), "fetched" to now, "error" to null, "source" to "claude.com/pricing")),
-            "paid" to listOf<Any>(), "prices" to mapOf("fetched" to now - 3 * 3_600_000L, "source" to "openrouter"),
-            "people" to listOf<Any>(),
-            "kinds" to listOf(share("task", "Task turns", 201.0, 2200), share("workflow", "Workflow runs", 52.0, 640), share("subagent", "Subagents", 25.0, 280)),
-            "categories" to listOf(share("coding", "Coding", 190.0, 2000), share("ops", "Ops, DevOps", 58.0, 700), share("research", "Research, planning", 30.0, 420)),
-            "models" to listOf<Any>(),
-            "daily" to days.mapIndexed { i, d -> mapOf("day" to d, "cost" to costs[i], "paid" to 6.66, "byPerson" to mapOf("demo" to costs[i])) },
-            "top" to listOf(
-                mapOf("id" to "demo:1", "title" to "Fix the login redirect", "category" to "coding", "cost" to 48.2, "calls" to 410, "avgContext" to 180_000, "cacheHit" to 0.93, "why" to "Opus, long context"),
-                mapOf("id" to "demo:2", "title" to "Nightly dependency check", "category" to "ops", "cost" to 19.7, "calls" to 220, "avgContext" to 60_000, "cacheHit" to 0.88, "why" to "Runs every hour"),
+            "providers" to listOf(
+                mapOf("kind" to "claude", "label" to "Claude", "paidAs" to "subscription", "cost" to 46.6, "perUse" to 0.0, "subscriptions" to 46.6, "share" to 0.932, "calls" to 2900, "value" to 270.0),
+                mapOf("kind" to "openrouter", "label" to "OpenRouter", "paidAs" to "perUse", "cost" to 3.4, "perUse" to 3.4, "subscriptions" to 0.0, "share" to 0.068, "calls" to 180, "value" to 3.4),
+                mapOf("kind" to "ollama", "label" to "Ollama", "paidAs" to "local", "cost" to 0.0, "perUse" to 0.0, "subscriptions" to 0.0, "share" to 0.0, "calls" to 40, "value" to 0.0),
             ),
-            "stats" to mapOf("cacheHit" to 0.91, "over400k" to 0.12, "over400kCalls" to 0.04, "opusShare" to 0.72, "avgContext" to 140_000,
-                "contexts" to listOf(mapOf("label" to "<50k", "calls" to 900, "cost" to 30.0, "perCall" to 0.03), mapOf("label" to "100–200k", "calls" to 1600, "cost" to 160.0, "perCall" to 0.1), mapOf("label" to "400–700k", "calls" to 120, "cost" to 34.0, "perCall" to 0.28)),
-                "parts" to mapOf("input" to 12.0, "output" to 41.0, "cacheRead" to 160.0, "cacheWrite" to 65.0), "night" to 0.14),
-            "change" to null, "unsorted" to 0, "classifying" to false,
+            "perDay" to days.mapIndexed { i, d -> mapOf("day" to d, "cost" to claude[i] + perUse[i], "byProvider" to mapOf("claude" to claude[i], "openrouter" to perUse[i])) },
+            "perPerson" to listOf(share("alex", "Alex", 160.0), share("sam", "Sam", 95.4), share("robin", "Robin", 44.0)),
+            "perTask" to listOf(share("demo:1", "Fix the login redirect", 120.0), share("demo:2", "Nightly dependency check", 70.0), share("demo:3", "Weekly report for Alex", 50.0),
+                share("demo:4", "Release notes 0.4", 30.0), share("demo:5", "Translate the onboarding", 20.0), share("demo:6", "Research vector stores", 9.4)),
+            "work" to 299.4,
+            "otherAgents" to listOf<Any>(),
         ))
     }
 
     private const val OK = "{\"ok\":true}"
 
-    /** Settings › Access › Connectors in the demo: one connector of each kind, the Stripe key broken until replaced. */
+    /** Settings › Connectors in the demo: one connector of each kind, the Stripe key broken until replaced. */
     private val CATALOG_TITLES = mapOf("google" to "Google Workspace", "ms365" to "Microsoft 365", "slack" to "Slack", "notion" to "Notion", "github" to "GitHub", "linear" to "Linear", "hubspot" to "HubSpot")
     private fun logins(s: State, now: Long): String {
         fun iso(ago: Long) = java.time.Instant.ofEpochMilli(now - ago).toString()

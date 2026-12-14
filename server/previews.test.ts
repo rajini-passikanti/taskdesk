@@ -17,7 +17,7 @@ const store = await import('./store.ts');
 const { taskdeskTools } = await import('./tools.ts');
 const { previewName, previewAgo, previewFailure, restartAsk, previewAddress } = await import('../web/previews.ts');
 
-test('addPreview: newest first, one per address, keeps the old label, at most 8', () => {
+test('addPreview: newest first, one per address, keeps the old label, at most MAX_PREVIEWS', () => {
   let l = store.addPreview(undefined, 'https://a.example.com/', 'A', 1);
   l = store.addPreview(l, 'https://b.example.com/', 'B', 2);
   l = store.addPreview(l, 'https://a.example.com/', '', 3);
@@ -25,9 +25,9 @@ test('addPreview: newest first, one per address, keeps the old label, at most 8'
     { url: 'https://a.example.com/', label: 'A', at: 3 },
     { url: 'https://b.example.com/', label: 'B', at: 2 },
   ]);
-  for (let i = 0; i < 10; i++) l = store.addPreview(l, `https://x${i}.example.com/`, '', 10 + i);
-  assert.equal(l.length, 8);
-  assert.equal(l[0].url, 'https://x9.example.com/');
+  for (let i = 0; i < 40; i++) l = store.addPreview(l, `https://x${i}.example.com/`, '', 10 + i);
+  assert.equal(l.length, store.MAX_PREVIEWS);
+  assert.equal(l[0].url, 'https://x39.example.com/');
 });
 
 test('ui open_artifact keeps the page on the task; other actions do not', async () => {
@@ -97,4 +97,75 @@ test('previewAddress: host and port for web pages, empty for task files', () => 
   assert.equal(previewAddress('https://host.tailXXXX.ts.net/preview/abc/index.html'), '');
   assert.equal(previewAddress('/preview/abc/index.html'), '');
   assert.equal(previewAddress('not a url'), '');
+});
+
+test('previewKind and previewDetail: file name, shared page, host and path', async () => {
+  const { previewKind, previewDetail } = await import('../web/previews.ts');
+  assert.equal(previewKind('/preview/abc_1/shots/index.html'), 'file');
+  assert.equal(previewDetail('/preview/abc_1/shots/index.html'), 'index.html');
+  assert.equal(previewDetail('/preview/abc_1/'), 'Files of this task');
+  assert.equal(previewDetail('/preview/abc_1/a%20b.png'), 'a b.png');
+  assert.equal(previewKind('taskdesk://netshare/0123456789abcdef'), 'share');
+  assert.equal(previewDetail('taskdesk://netshare/0123456789abcdef'), 'Shared page');
+  assert.equal(previewKind('http://localhost:5173/app'), 'web');
+  assert.equal(previewDetail('http://localhost:5173/app'), 'localhost:5173/app');
+  assert.equal(previewDetail('https://example.com/'), 'example.com');
+});
+
+test('previewName: a share link without a label reads as a shared page, not its id', async () => {
+  const { previewName } = await import('../web/previews.ts');
+  assert.equal(previewName({ url: 'taskdesk://netshare/b4e860989cde174b/', label: '' }), 'Shared page');
+  assert.equal(previewName({ url: 'taskdesk://netshare/b4e860989cde174b/?sched=alert', label: '' }), 'Shared page ?sched=alert');
+  assert.equal(previewName({ url: 'taskdesk://netshare/b4e860989cde174b/app/x', label: '' }), 'Shared page /app/x');
+  assert.equal(previewName({ url: 'taskdesk://netshare/b4e860989cde174b/', label: 'Alerts' }), 'Alerts');
+});
+
+test('widget: kept in the Preview list at its own address; a new version replaces the old one; served sandboxed with no network', async () => {
+  const t = store.createTask({ prompt: 'x', cwd: dir, model: 'opus' });
+  const widget = taskdeskTools(t.id, () => ({ ask: null, done: null }) as never).find((x) => x.name === 'widget')!;
+  await widget.handler({ title: 'Drafts', html: '<!doctype html><html><head></head><body><h1>v1</h1></body></html>' });
+  await widget.handler({ title: 'Other', html: '<p>chart</p>' });
+  await widget.handler({ title: 'Drafts', html: '<!doctype html><html><head></head><body><h1>v2</h1></body></html>' });
+  const list = store.getTask(t.id)!.previews!;
+  assert.deepEqual(list.map((p) => p.label), ['Drafts', 'Other']);
+  assert.match(list[0].url, /^\/preview\/[\w-]+\/[\w-]+\.widget\.html$/);
+  // The chat event knows its address (the card's Open in preview).
+  const evs = store.getEvents(t.id).filter((e) => e.kind === 'activity' && (e as { act?: string }).act === 'widget') as { id: string; url?: string }[];
+  assert.equal(evs[2].url, list[0].url);
+  const pv = await import('./preview.ts');
+  const srv = (await import('node:http')).createServer((req, res) => pv.servePreview(req, res, new URL(req.url ?? '/', 'http://x')));
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${(srv.address() as { port: number }).port}`;
+  try {
+    const r = await fetch(base + list[0].url);
+    assert.equal(r.status, 200);
+    const csp = r.headers.get('content-security-policy') ?? '';
+    assert.match(csp, /^sandbox allow-scripts/);
+    assert.match(csp, /default-src 'none'/);
+    assert.doesNotMatch(csp, /allow-same-origin/);
+    const body = await r.text();
+    assert.match(body, /<h1>v2<\/h1>/);
+    assert.match(body, /taskdesk:1/); // the preview's shim (title, picker)
+    // Another event id of the task, a rewound one or a made-up name: not found.
+    assert.equal((await fetch(base + list[0].url.replace(/[\w-]+\.widget\.html$/, 'nope.widget.html'))).status, 404);
+    assert.equal((await fetch(base + list[0].url.replace(/\.widget\.html$/, '.html'))).status, 404);
+    // Not allowed for the asker: not found.
+    const denied = (await import('node:http')).createServer((req, res) => pv.servePreview(req, res, new URL(req.url ?? '/', 'http://x'), () => false));
+    await new Promise<void>((r) => denied.listen(0, '127.0.0.1', r));
+    const b2 = `http://127.0.0.1:${(denied.address() as { port: number }).port}`;
+    assert.equal((await fetch(b2 + list[0].url)).status, 404);
+    denied.close();
+  } finally {
+    srv.close();
+  }
+});
+
+test('previewThumb: a picture only for images and widget pages', async () => {
+  const { previewThumb, previewDetail } = await import('../web/previews.ts');
+  assert.equal(previewThumb('/preview/abcdefghijklmnop/shot.png'), 'image');
+  assert.equal(previewThumb('/preview/abcdefghijklmnop/a/b.JPG?x=1'), 'image');
+  assert.equal(previewThumb('/preview/abcdefghijklmnop/ev1.widget.html'), 'page');
+  assert.equal(previewThumb('/preview/abcdefghijklmnop/index.html'), null);
+  assert.equal(previewThumb('https://example.com/a.png'), null);
+  assert.equal(previewDetail('/preview/abcdefghijklmnop/ev1.widget.html'), 'Page');
 });

@@ -73,12 +73,12 @@ internal fun counts(v: PwVault): String = listOfNotNull(
 ).joinToString(" · ")
 
 /**
- * Settings › Access › Passwords and keys: the person's Taskdesk vaults (docs/passwords.md). A tap opens one (its own page),
+ * Settings › Passwords and keys: the person's Taskdesk vaults (docs/passwords.md). A tap opens one (its own page),
  * and the last row turns Taskdesk on as this phone's password service for other apps and browsers.
  */
 internal fun LazyListScope.passwordsSection(list: PwList?, onOpen: (String) -> Unit) {
     if (list == null || !list.available) return
-    item { Head(tr("Passwords")) }
+    item { Head(tr(dev.taskdesk.mobile.SettingsTree.Passwords.VAULTS)) }
     if (list.vaults.isEmpty()) item { Foot(tr("No Taskdesk vaults yet. Make one in Settings › Passwords and keys.")) }
     list.vaults.forEach { v ->
         item(key = "pw-" + v.slug) {
@@ -92,9 +92,8 @@ internal fun LazyListScope.passwordsSection(list: PwList?, onOpen: (String) -> U
             }
         }
     }
-    item { FillServiceRow() }
     // Secrets (docs/secrets.md): keys for programs live on the web page; their approvals come here.
-    item { Foot(tr("Keys and tokens for agents, connectors and models are on Settings › Keys in Taskdesk on your computer or the web. Keys that ask you are approved here.")) }
+    item { Foot(tr("Keys and tokens for agents, connectors and models are on Settings › Passwords and keys › Keys in Taskdesk on your computer or the web. Keys that ask you are approved here.")) }
 }
 
 private fun autofillOn(ctx: Context): Boolean = runCatching { ctx.getSystemService(AutofillManager::class.java)?.hasEnabledAutofillServices() == true }.getOrDefault(false)
@@ -111,14 +110,13 @@ private fun openFillSettings(ctx: Context, credentials: Boolean) {
 }
 
 @Composable
-private fun FillServiceRow() {
+internal fun FillServiceRow() {
     val ctx = LocalContext.current
     val p = LocalPalette.current
     var auto by remember { mutableStateOf(autofillOn(ctx)) }
     var cred by remember { mutableStateOf(credentialsOn(ctx)) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { auto = autofillOn(ctx); cred = credentialsOn(ctx) }
     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(tr("Fill in other apps"), fontWeight = FontWeight.SemiBold)
         Text(
             when {
                 !Passwords.usable() -> tr("Set up website logins above first: the vaults open with this phone's own key.")

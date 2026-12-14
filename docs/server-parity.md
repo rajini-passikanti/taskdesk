@@ -17,7 +17,7 @@ after the parity work. Mac-only items are hidden in server mode, with no dead bu
 | Accounts | Codex sign-in with ChatGPT | broken (browser callback on the server's localhost) | `codex login --device-auth` (a code to type on any device) |
 | Connectors | ⇧M connectors per folder, MCP proxy for local connectors | works; tooltips said "this Mac" | works, texts name the server |
 | Connectors | Sign in to a connector (OAuth) | missing (no browser on the server) | ⇧M → "Open Claude Code on this server" → `/mcp` → Authenticate; the localhost address the browser ends on is pasted into ⇧M and Taskdesk opens it on the server |
-| Connectors | Adding connectors | taskdesk (Mac) | the Connectors page (⇧L: the catalog's Connect buttons, or `taskdesk add <name>` in a Taskdesk terminal); never `claude mcp add` |
+| Connectors | Adding connectors | taskdesk (Mac) | the Connectors page (⇧M: the catalog's Connect buttons, or `taskdesk add <name>` in a Taskdesk terminal); never `claude mcp add` |
 | Places | ⇧P places, auto place, remote places over SSH | works; texts said "this Mac", the server's free memory came from `os.freemem()` | texts name the server, free memory from `/proc/meminfo` (MemAvailable), remote places get the active account's token |
 | Places | Agent note on a remote place | said "not on the Mac … Chrome on the Mac" | server variant |
 | Sidebar | CPU / RAM / disk line, other hosts, "Let an agent free up" | works (`/proc`) | works; the fix prompt has server caches (no Library, brew, Xcode) |
@@ -33,7 +33,7 @@ after the parity work. Mac-only items are hidden in server mode, with no dead bu
 | Notifications | Title count of Needs you | works | works |
 | Notifications | System notification when a task needs you | missing (the desktop app has none either) | browser notifications (⌘K → "Browser notifications: on"; HTTPS through the Taskdesk network or `tailscale serve`) |
 | Phone app | Phone app, iPhone and Android (listener on the Taskdesk network or the Tailscale address, token) | works | works |
-| Phone app | Pairing | Mac-only script (Swift QR image) | web UI: `⇧I` / ⌘K "Connect phone" (Settings › Phone app) shows the person's own QR code (`GET /api/mobile/pair`), no SSH; or `sudo -u taskdesk -H …/scripts/mobile-pair.sh` prints it in the terminal (qrencode) |
+| Phone app | Pairing | Mac-only script (Swift QR image) | web UI: `⇧I` / ⌘K "Connect phone" (Settings › Environments › Taskdesk network › Add a phone) shows the person's own QR code (`GET /api/mobile/pair`), no SSH; or `sudo -u taskdesk -H …/scripts/mobile-pair.sh` prints it in the terminal (qrencode) |
 | Phone | Dictation and voice messages from the phone app (the server transcribes) | same | Apple Speech on the phone by default; on the server a cloud key or a local model that fits (`WITH_DICTATION=1` builds whisper.cpp) |
 | Onboarding | Welcome tour | server variant | texts for several accounts and headless browsers |
 | Settings | Settings, demo mode (`TASKDESK_DEMO=1`) | works; demo showed Chrome | works; demo follows the server's capabilities |

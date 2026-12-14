@@ -83,6 +83,9 @@ struct OnboardingGate: ViewModifier {
 @MainActor
 struct OnboardingView: View {
     @EnvironmentObject var store: Store
+    /// Opened again by the person (Settings › App › Welcome tour): a finished tour starts over at its first screen
+    /// instead of closing at once, with the name and the developer view as they are now.
+    var replay = false
     let close: () -> Void
     /// The server's tour steps this app draws (P1 answers hello and use).
     static let screens = ["hello", "use", "model", "github", "intro"]
@@ -153,6 +156,9 @@ struct OnboardingView: View {
                         Button { goBack() } label: { Label(tr("Back"), systemImage: "chevron.left") }.disabled(busy)
                     }
                 }
+                if replay {
+                    ToolbarItem(placement: .topBarTrailing) { Button(tr("Close")) { close() } }
+                }
             }
         }
         .task { await begin() }
@@ -188,7 +194,7 @@ struct OnboardingView: View {
                 .padding(12).overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Palette.line))
             Text(tr("What will you use Taskdesk for? Pick one or both.")).font(.subheadline.weight(.semibold)).foregroundStyle(Palette.ink)
             SetupChoiceRow(selected: everyday, title: tr("Everyday work"), subtitle: tr("Email, documents, research, websites."), multi: true) { everyday.toggle() }
-            SetupChoiceRow(selected: dev, title: tr("Also for code"), subtitle: tr("Agents work in your GitHub repositories. Turns on the developer view; Settings › Optional features can change it."), multi: true) { dev.toggle() }
+            SetupChoiceRow(selected: dev, title: tr("Also for code"), subtitle: tr("Agents work in your GitHub repositories. Turns on the developer view; Settings › App can change it."), multi: true) { dev.toggle() }
             SetupPrimaryButton(title: tr("Continue"), busy: busy) { Task { await sendHello() } }
         }
     }
@@ -214,7 +220,7 @@ struct OnboardingView: View {
                     AddClaudeCard { _ in Task { await checkReady() } }
                 } else if let o = opened, o == "codex" || o == "antigravity" {
                     Notice(tone: .info) {
-                        Text(tr("{name} signs in with a terminal on the server, which the phone does not have. Sign in from the desktop app or a browser in Settings › AI models: this screen goes on by itself once it is connected.", ["name": choice.label]))
+                        Text(tr("{name} signs in with a terminal on the server, which the phone does not have. Sign in from the desktop app or a browser in Settings › AI providers: this screen goes on by itself once it is connected.", ["name": choice.label]))
                     }
                 }
                 SetupPrimaryButton(title: choice.go, disabled: opened == pick && pick != "openrouter") { openModel(choice) }
@@ -347,12 +353,26 @@ struct OnboardingView: View {
         guard tour == nil else { return }
         await post(["action": "steps", "steps": Self.screens])
         guard let t = tour else { return }
-        if t.finished || t.current == nil { return close() }
+        if t.finished || t.current == nil {
+            guard replay else { return close() }
+            await prefill()
+            flow = SetupFlow.jump(flow, to: .hello, commit: true)
+            arrived(flow.at)
+            return
+        }
         let target: ScreenId? = t.current == "use" ? .hello : t.current.flatMap { ScreenId(rawValue: $0) }
         if let target, target != flow.at, Self.screens.contains(target.rawValue) {
             flow = SetupFlow.jump(flow, to: target)
         }
         arrived(flow.at)
+    }
+
+    /// A replay starts with today's answers, so going through it changes nothing by itself: the name, and the
+    /// developer view as it is (an untouched box would turn it off).
+    private func prefill() async {
+        name = store.me?.name ?? ""
+        everyday = true
+        if let api = store.api, let f = try? await FeatureFacts.load(api) { dev = f.on("developer") }
     }
 
     /// One POST; the answer is the tour as it is now. Errors (a 409 with the server's reason) show on the screen.

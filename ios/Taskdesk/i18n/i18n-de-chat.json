@@ -114,6 +114,10 @@
  "This page cannot open here. Open it on your computer.": "Diese Seite lässt sich hier nicht öffnen. Öffne sie auf deinem Computer.",
  "Previews": "Vorschauen",
  "No previews": "Keine Vorschauen",
+ "Pages": "Seiten",
+ "Dev servers": "Dev-Server",
+ "Restart": "Neu starten",
+ "The server did not start.": "Der Server ist nicht gestartet.",
  "Pages the agent opens show here.": "Seiten, die der Agent öffnet, erscheinen hier.",
  "Opened in the preview": "In der Vorschau geöffnet",
  "Open": "Öffnen",
@@ -343,5 +347,8 @@
  "Ask about this option": "Zu dieser Option fragen",
  "Ask about this next step": "Zu diesem nächsten Schritt fragen",
  "Asked about {card}. It comes back with the answer.": "Frage zu {card} gestellt. Die Karte kommt mit der Antwort zurück.",
- "Your question is with the agent. The answer shows here; decide the other cards meanwhile.": "Deine Frage liegt beim Agenten. Die Antwort erscheint hier; entscheide solange die anderen Karten."
+ "Your question is with the agent. The answer shows here; decide the other cards meanwhile.": "Deine Frage liegt beim Agenten. Die Antwort erscheint hier; entscheide solange die anderen Karten.",
+ "1 new message": "1 neue Nachricht",
+ "{n} new messages": "{n} neue Nachrichten",
+ "Goes to the newest message": "Springt zur neuesten Nachricht"
 }

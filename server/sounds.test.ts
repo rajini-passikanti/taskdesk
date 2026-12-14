@@ -35,19 +35,15 @@ test('add, list, read and remove a shared sound; only its owner or an admin remo
   fs.rmSync(data, { recursive: true });
 });
 
-test('a list of sounds that does not read is kept: add and remove refuse instead of starting it over', () => {
+test('a list of sounds that does not read is set aside, and the next add starts a new one', () => {
   const data = fs.mkdtempSync(path.join(os.tmpdir(), 'td-sounds-'));
-  const s = addSound(mp3, 'door.mp3', 'alice', data);
+  addSound(mp3, 'door.mp3', 'alice', data);
   const index = path.join(data, 'sounds', 'index.json');
-  for (const bad of ['[{"id":"s-', '{"sounds":[]}']) {
-    fs.writeFileSync(index, bad);
-    assert.throws(() => listSounds(data), /list of sounds does not read/);
-    assert.throws(() => addSound(mp3, 'bell.mp3', 'bob', data), /list of sounds does not read/);
-    assert.throws(() => removeSound(s.id, { person: 'alice', admin: false }, data), /list of sounds does not read/);
-    assert.equal(fs.readFileSync(index, 'utf8'), bad);
-  }
-  // Only the alice sound's audio is there: a refused add leaves no file behind.
-  assert.deepEqual(fs.readdirSync(path.join(data, 'sounds')).filter((f) => f.endsWith('.bin')), [`${s.id}.bin`]);
+  fs.writeFileSync(index, '[{"id":"s-');
+  assert.deepEqual(listSounds(data), []);
+  assert.equal(fs.readdirSync(path.join(data, 'sounds')).filter((f) => f.startsWith('index.json.broken-')).length, 1);
+  addSound(mp3, 'bell.mp3', 'bob', data);
+  assert.equal(listSounds(data).length, 1);
   fs.rmSync(data, { recursive: true });
 });
 

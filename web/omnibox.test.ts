@@ -79,3 +79,14 @@ test('a site whose name starts with the input comes first, with its visits added
   assert.deepEqual(siteEntries(h, 'git hub'), [], 'words: no site entry');
   assert.deepEqual(siteEntries(h, 'github.com/a'), [], 'a path: no site entry');
 });
+
+test('www, apex, http and https of one site are one site entry', () => {
+  // bare() calls scheme and www. "the parts people never type", so they must not split the site:
+  // two start-page rows for github.com, each with half the visits, is one row too many.
+  const h = [e('https://www.github.com/a', 'A', 3, 1), e('https://github.com/b', 'B', 2), e('http://github.com/c', 'C', 1), e('https://github.com', 'GitHub', 4)];
+  const rows = matches(h, 'git', NOW);
+  assert.equal(rows[0].url, 'https://github.com/');
+  assert.equal(rows[0].visits, 10, 'every variant added up');
+  assert.equal(rows[0].title, 'GitHub', 'the start page keeps its title, slash or not');
+  assert.deepEqual(rows.slice(1).map((x) => x.url).sort(), ['http://github.com/c', 'https://github.com/b', 'https://www.github.com/a']);
+});

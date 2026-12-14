@@ -111,6 +111,19 @@ class DemoTest {
         assertTrue(t.busy)
     }
 
+    @Test fun aQuestionOnACardIsAnsweredInTheCard() {
+        Demo.answerMs = 0
+        try {
+            Demo.handle("/api/tasks/t1/explain", "POST", """{"cardId":"a3","index":0}""")
+            val q = events("t1").first { it.id == "a3" }.qa.orEmpty().single()
+            assertEquals("Explain \"US · Virginia (Recommended)\" before I decide.", q.q)
+            assertEquals(0, q.option)
+            assertTrue(q.a.orEmpty().isNotEmpty())
+            assertTrue("no chat message", events("t1").none { it.kind == "assistant" && it.text.orEmpty().startsWith("In the demo nothing runs") })
+            assertEquals(null, events("t1").first { it.id == "a3" }.answered)
+        } finally { Demo.answerMs = 2_500L }
+    }
+
     @Test fun aReplySetsTheTaskToWork() {
         Demo.handle("/api/tasks/t1/reply", "POST", """{"text":"EU","mode":"continue","askId":"a3"}""")
         val t = tasks().first { it.id == "t1" }

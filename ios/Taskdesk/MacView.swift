@@ -1,12 +1,16 @@
 import LocalAuthentication
 import SwiftUI
 
-/// Settings › Your computer (server mode): everything about the person's computer in one place. The channel's state and
-/// "Run on my computer without asking" (server/macchannel.ts), linking this phone with the computer, and on a Mac the
-/// Computer guard (server/macguard.ts, MacGuard.swift): how long one approval lasts, the computer's open requests and its
-/// access now. The one pairing also covers the computer's website-logins key: right after it this phone adds that key
-/// (one Face ID), so on-request logins can be approved on the computer too, with its own check (ComputerCheck: Touch ID
-/// on a Mac, Windows Hello or the desktop app's confirmation on Windows, the confirmation on Linux; docs/logins.md).
+/// Settings › Your computer (server mode): the person's computer itself, in the spec's blocks (SettingsTree.Mac,
+/// web/settings.cases.json): the computer (pairing requests, Computer use, Import from your computer, closing it),
+/// Security ("Run on my computer without asking", server/macchannel.ts; Approve commands first, the Computer guard on a
+/// Mac, server/macguard.ts, MacGuard.swift, with linking this phone), then this phone's own blocks (the computer's open
+/// requests and its access now) and the Command history (MacSettingsRows.swift). Where new tasks run is on Settings ›
+/// Environments, Your Chrome and the browser retry on Agent browser, the computer's Website logins row on Passwords and
+/// keys › Your devices. The one pairing also covers the computer's website-logins key: right after it this phone adds
+/// that key (one Face ID; ComputerLogins), so on-request logins can be approved on the computer too, with its own check
+/// (ComputerCheck: Touch ID on a Mac, Windows Hello or the desktop app's confirmation on Windows, the confirmation on
+/// Linux; docs/logins.md).
 /// A computer request's push (open: "mac") and a waiting request when the app comes to the front open this page.
 struct MacView: View {
     @EnvironmentObject var store: Store
@@ -26,7 +30,13 @@ struct MacView: View {
     /// A load is under way: the 3-second poll skips its turn instead of piling up requests behind a slow one.
     @State private var loading = false
 
+    /// The Command history (the `log` of GET /api/mac).
+    @State private var log: [MacLogEntry] = []
+    private typealias M = SettingsTree.Mac
+
     var body: some View {
+        // The spec's blocks (SettingsTree.Mac, web/settings.cases.json): the computer, Security, then this phone's own
+        // requests and access, then the Command history.
         List {
             if let note {
                 Section { Label(note.text, systemImage: note.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill").foregroundStyle(note.ok ? Color.green : Color.red).font(.subheadline) }
@@ -34,50 +44,21 @@ struct MacView: View {
             if let error {
                 Section { Text(error).foregroundStyle(.red).font(.subheadline) }
             }
-            if let m = mac, let waiting = m.pendingList, !waiting.isEmpty {
-                Section(tr("Waits for your OK")) { ForEach(waiting) { c in pairingRow(c) } }
-            }
-            if let m = mac, let refused = m.refused, !refused.isEmpty {
-                Section {
-                    ForEach(refused) { c in refusedRow(c) }
-                } header: { Text(tr("Refused")) } footer: {
-                    Text(tr("A refused computer cannot ask again. Forget lets it ask once more."))
-                }
-            }
+            computerSection
+            if let m = mac, m.paired != nil || guardState != nil { securitySection(m) }
             if let g = guardState {
                 let open = g.grants.filter { $0.state == "pending" }
-                if !open.isEmpty { Section(tr("Asks for your computer")) { ForEach(open) { r in macRequestRow(r) } } }
+                if !open.isEmpty { Section(tr(M.asksForComputer)) { ForEach(open) { r in macRequestRow(r) } } }
                 let active = g.grants.filter { $0.state == "active" }
-                if !active.isEmpty { Section(tr("Computer access now")) { ForEach(active) { r in macActiveRow(r) } } }
-            }
-            Section {
-                if let m = mac {
-                    LabeledContent(tr("Computer"), value: m.paired == nil ? tr("Not set up") : "\(m.host ?? m.paired?.name ?? tr("Computer")) · \(m.online == true ? tr("Connected") : tr("Offline"))") // i18n-ignore
-                } else {
-                    ProgressView()
-                }
-            } footer: {
-                if mac != nil && mac?.paired == nil { Text(tr("Connect your computer first: Settings › Your computer in Taskdesk on the computer.")) }
+                if !active.isEmpty { Section(tr(M.computerAccessNow)) { ForEach(active) { r in macActiveRow(r) } } }
             }
             if let m = mac, m.paired != nil {
                 Section {
-                    Toggle(tr("Run on my computer without asking"), isOn: Binding(get: { m.auto?.on ?? false }, set: { on in Task { await setMacAuto(on: on) } }))
-                        .tint(Palette.live) // the global tint (ink) is near white in dark mode: the white knob would vanish
-                } footer: {
-                    Text(tr("On: your agents' commands and moving a task to your computer run at once, without a card. While the computer is offline they wait and run when it is back. Every run is in the log: Settings › Your computer in Taskdesk on the computer."))
-                }
-            }
-            if let m = mac, m.paired != nil, m.online == true {
-                Section {
-                    Button { Task { await closing() } } label: {
-                        Label(tr("I'm closing my computer"), systemImage: "laptopcomputer.slash")
+                    NavigationLink { MacLogView(log: log) } label: {
+                        LabeledContent(tr(M.commandHistory), value: log.isEmpty ? "" : "\(log.count)")
                     }
-                    .disabled(busy == "closing")
-                } footer: {
-                    Text(tr("Every task on your computer finishes its current step, pushes its work to its branch and goes on on the server. No new tasks go there until it connects again."))
-                }
+                } header: { Text(tr(M.commandHistory)) }
             }
-            if let g = guardState { guardSection(g) }
         }
         .navigationTitle(tr("Your computer"))
         .navigationBarTitleDisplayMode(.inline)
@@ -88,6 +69,54 @@ struct MacView: View {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(3))
                 if !loading { await load(quiet: true) }
+            }
+        }
+    }
+
+    /// The first block (no title): the computer, computers that wait for an OK or were refused, then the spec's rows
+    /// Computer use (its own switch), Import from your computer and Closing your computer.
+    private var computerSection: some View {
+        Section {
+            if let m = mac {
+                LabeledContent(tr("Computer"), value: m.paired == nil ? tr("Not set up") : "\(m.host ?? m.paired?.name ?? tr("Computer")) · \(m.online == true ? tr("Connected") : tr("Offline"))") // i18n-ignore
+                ForEach(m.pendingList ?? []) { c in pairingRow(c) }
+                ForEach(m.refused ?? []) { c in refusedRow(c) }
+                if m.paired != nil {
+                    FeatureSwitch(id: "computerUse")
+                    NavigationLink { ImportComputerView() } label: { Text(tr(M.importFromComputer)) }
+                }
+                if m.online == true {
+                    Button { Task { await closing() } } label: {
+                        Label(tr(M.closing), systemImage: "laptopcomputer.slash")
+                    }
+                    .disabled(busy == "closing")
+                }
+            } else {
+                ProgressView()
+            }
+        } footer: {
+            if mac != nil && mac?.paired == nil { Text(tr("Connect your computer first: Settings › Your computer in Taskdesk on the computer.")) }
+            else if mac?.refused?.isEmpty == false { Text(tr("A refused computer cannot ask again. Forget lets it ask once more.")) }
+            else if mac?.online == true { Text(tr("Closing: every task on your computer finishes its current step, pushes its work to its branch and goes on on the server. No new tasks go there until it connects again.")) }
+        }
+    }
+
+    @ViewBuilder private func securitySection(_ m: MacPage) -> some View {
+        Section {
+            if m.paired != nil {
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(tr(M.runWithoutAsking), isOn: Binding(get: { m.auto?.on ?? false }, set: { on in Task { await setMacAuto(on: on) } }))
+                        .tint(Palette.live) // the global tint (ink) is near white in dark mode: the white knob would vanish
+                    Text(tr("On: your agents' commands and moving a task to your computer run at once, without a card. While the computer is offline they wait and run when it is back. Every run is in the log: Settings › Your computer in Taskdesk on the computer."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if let g = guardState { guardRows(g) }
+            if let g = guardState, pairedHere(g) { confirmLoginsRows }
+        } header: { Text(tr(M.security)) } footer: {
+            if let g = guardState {
+                let hasGuard = ComputerCheck.hasGuard(platform)
+                Text(hasGuard ? guardFooter(g, here: pairedHere(g), on: hasGuard && (g.on ?? g.paired)) : linkFooter(g, here: pairedHere(g)))
             }
         }
     }
@@ -108,81 +137,70 @@ struct MacView: View {
         return ComputerCheck.name(platform, presence: c?.presence)
     }
 
-    @ViewBuilder private func guardSection(_ g: VaultMac) -> some View {
+    /// Approve commands first (the Computer guard, a Mac's alone: its signed Touch ID helper) and, for every computer,
+    /// which phone approves and linking this one. A Windows or Linux computer only links.
+    @ViewBuilder private func guardRows(_ g: VaultMac) -> some View {
         let here = pairedHere(g)
         let hasGuard = ComputerCheck.hasGuard(platform)
         let on = hasGuard && (g.on ?? g.paired)
-        Section {
-            // The Computer guard is a Mac's alone (its signed Touch ID helper); a Windows or Linux computer only links.
-            if hasGuard {
-                LabeledContent(tr("Computer guard")) {
-                    // Offline: what the Mac said last (the server keeps it), so a paired iPhone still shows as paired.
-                    Text(g.id == nil ? tr("Computer offline") : g.connected ? (on ? tr("On") : tr("Off")) : "\(on ? tr("On") : tr("Off")) · " + tr("Computer offline")).foregroundStyle(on ? Color.green : .secondary) // i18n-ignore
-                }
-            } else if g.id == nil || !g.connected {
-                LabeledContent(tr("Computer"), value: tr("Computer offline"))
+        if hasGuard {
+            LabeledContent(tr(M.approveFirst)) {
+                // Offline: what the Mac said last (the server keeps it), so a paired iPhone still shows as paired.
+                Text(g.id == nil ? tr("Computer offline") : g.connected ? (on ? tr("On") : tr("Off")) : "\(on ? tr("On") : tr("Off")) · " + tr("Computer offline")).foregroundStyle(on ? Color.green : .secondary) // i18n-ignore
             }
-            // The phone app is paired with Taskdesk already; this row only says which phone approves the guard's requests.
-            if g.paired || g.unpairQueued == true {
-                LabeledContent(tr("Approvals"), value: here ? tr("On this phone") : g.unpairQueued == true ? tr("Ending (the computer hears it when back)") : tr("On another phone"))
+        } else if g.id == nil || !g.connected {
+            LabeledContent(tr("Computer"), value: tr("Computer offline"))
+        }
+        // The phone app is paired with Taskdesk already; this row only says which phone approves the guard's requests.
+        if g.paired || g.unpairQueued == true {
+            LabeledContent(tr("Approvals"), value: here ? tr("On this phone") : g.unpairQueued == true ? tr("Ending (the computer hears it when back)") : tr("On another phone"))
+        }
+        if here && on {
+            Picker(tr("One approval lasts"), selection: $macWindow) {
+                ForEach(MacGuardKey.windows, id: \.minutes) { w in Text(tr(w.label)).tag(w.minutes) }
             }
-            if here && on {
-                Picker(tr("One approval lasts"), selection: $macWindow) {
-                    ForEach(MacGuardKey.windows, id: \.minutes) { w in Text(tr(w.label)).tag(w.minutes) }
-                }
+        }
+        if here {
+            if on {
+                Button(tr("Turn Computer guard off"), role: .destructive) { Task { await unpairMac(g, keep: false) } }
+                    .disabled(busy != nil || !g.connected)
             }
-            if here {
-                if let c = confirmLogins {
-                    // The server's "paired" alone proves nothing to this iPhone: only the person saw the Mac's dialog.
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(tr("Did your computer show exactly {code}, and did you click Trust there?", ["code": c.code])).font(.subheadline)
-                        Text(tr("Then your computer can approve website logins too, with {check}: {biometry} once, this phone seals your on-request vaults to the computer's key.", ["check": check, "biometry": Biometry.name])).font(.caption).foregroundStyle(.secondary)
-                        HStack {
-                            Button {
-                                MacGuardKey.pairedLoginsKey = c.key
-                                confirmLogins = nil
-                                triedAdd = true
-                                Task { await addMacLogins(c.key, code: c.code) }
-                            } label: { Label(tr("Yes, the same code"), systemImage: "faceid").frame(maxWidth: .infinity) }
-                                .buttonStyle(InkButtonStyle())
-                            Button(tr("No"), role: .destructive) {
-                                confirmLogins = nil
-                                note = (false, tr("Then something between your phone and your computer is wrong: nothing was sealed. Stop approvals on this phone below and turn them on again."))
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                } else if let k = MacGuardKey.pairedLoginsKey, g.loginsMac != k, logins?.macToAdd != nil {
-                    // The pairing covered the Mac's logins key; adding it here needs only Face ID (no other code).
+        } else {
+            pairButton(g, label: g.paired ? tr("Approve on this phone instead") : on ? tr("Approve on this phone too") : tr("Link with your computer"))
+            if !g.connected { Text(tr("Your computer must be online for this.")).font(.caption).foregroundStyle(.secondary) }
+            pairCodeView
+        }
+        if here && g.unpairQueued != true {
+            // Only for the phone that approves: without it there is nothing to stop (turning on again replaces a half-done key).
+            Button(tr("Stop approvals on this phone"), role: .destructive) { Task { await unpairMac(g, keep: true) } }
+                .disabled(busy != nil)
+        }
+    }
+
+    /// Right after the pairing: the person confirms here that the computer showed the same code; then one Face ID lets
+    /// the computer approve website logins too (its row is on Passwords and keys › Your devices, ComputerLoginsRows).
+    @ViewBuilder private var confirmLoginsRows: some View {
+        if let c = confirmLogins {
+            // The server's "paired" alone proves nothing to this iPhone: only the person saw the Mac's dialog.
+            VStack(alignment: .leading, spacing: 8) {
+                Text(tr("Did your computer show exactly {code}, and did you click Trust there?", ["code": c.code])).font(.subheadline)
+                Text(tr("Then your computer can approve website logins too, with {check}: {biometry} once, this phone seals your on-request vaults to the computer's key.", ["check": check, "biometry": Biometry.name])).font(.caption).foregroundStyle(.secondary)
+                HStack {
                     Button {
-                        Task { await addMacLogins(k) }
-                    } label: {
-                        if busy == "logins" { ProgressView() } else { Label(tr("Approve website logins on the computer too"), systemImage: "faceid") }
+                        MacGuardKey.pairedLoginsKey = c.key
+                        confirmLogins = nil
+                        triedAdd = true
+                        Task { await addMacLogins(c.key, code: c.code) }
+                    } label: { Label(tr("Yes, the same code"), systemImage: "faceid").frame(maxWidth: .infinity) }
+                        .buttonStyle(InkButtonStyle())
+                    Button(tr("No"), role: .destructive) {
+                        confirmLogins = nil
+                        note = (false, tr("Then something between your phone and your computer is wrong: nothing was sealed. Stop approvals on this phone below and turn them on again."))
                     }
-                    .disabled(busy != nil)
-                } else if g.loginsMac == nil, g.pair2 == true, logins != nil {
-                    // Paired before 28.11.2026 (that code did not cover the Mac's logins key), or the Mac was removed:
-                    // pairing once more covers it.
-                    pairButton(g, label: tr("Confirm again for website logins on the computer"))
-                    pairCodeView
+                    .buttonStyle(.bordered)
                 }
-                if on {
-                    Button(tr("Turn Computer guard off"), role: .destructive) { Task { await unpairMac(g, keep: false) } }
-                        .disabled(busy != nil || !g.connected)
-                }
-            } else {
-                pairButton(g, label: g.paired ? tr("Approve on this phone instead") : on ? tr("Approve on this phone too") : tr("Link with your computer"))
-                if !g.connected { Text(tr("Your computer must be online for this.")).font(.caption).foregroundStyle(.secondary) }
-                pairCodeView
             }
-            if here && g.unpairQueued != true {
-                // Only for the phone that approves: without it there is nothing to stop (turning on again replaces a half-done key).
-                Button(tr("Stop approvals on this phone"), role: .destructive) { Task { await unpairMac(g, keep: true) } }
-                    .disabled(busy != nil)
-            }
-        } header: { Text(hasGuard ? tr("Computer guard") : tr("Linked with this phone")) } footer: {
-            Text(hasGuard ? guardFooter(g, here: here, on: on) : linkFooter(g, here: here))
+            .padding(.vertical, 4)
         }
     }
 
@@ -357,41 +375,14 @@ struct MacView: View {
         await load()
     }
 
-    /// Face ID once: signs the Mac's logins key (the one the pairing's code covered, kept here) with the Mac guard key,
-    /// opens this iPhone's copy of each on-request token and seals it to the Mac key right here. Only the new
-    /// ciphertexts and the signature leave the phone.
+    /// Face ID once: the computer approves website logins too (ComputerLogins.approve).
     private func addMacLogins(_ macKey: String, code: String? = nil) async {
         guard let api = store.api, let page = logins else { return }
         busy = "logins"
         defer { busy = nil }
         triedAdd = true
-        let ctx = LAContext()
-        let reason = code.map { tr("Let your computer (code {code}) approve website logins too, with {check}", ["code": $0, "check": check]) } ?? tr("Let your paired computer approve website logins too, with {check}", ["check": check])
-        ctx.localizedReason = reason
         do {
-            do {
-                try await ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
-            } catch { return }
-            let text = LoginsKey.macKeyText(macKey)
-            let signature = try MacGuardKey.sign(text, context: ctx)
-            var sealed: [String: Any] = [:]
-            for (slug, box) in page.macSeal ?? [:] {
-                guard let box, box.kid == LoginsKey.existing().map(LoginsKey.code) else { continue }
-                var token = try LoginsKey.open(box, .release, person: page.person, vault: slug, context: ctx)
-                let s = try LoginsKey.seal(token, to: macKey, .release, person: page.person, vault: slug)
-                token = ""
-                sealed[slug] = ["v": s.v, "epk": s.epk, "box": s.box, "kid": s.kid]
-            }
-            // Linking: this iPhone's own vaults go to the computer too (its keep copies), so both show the same vaults.
-            var keep: [String: Any] = [:]
-            for (slug, box) in page.macKeep ?? [:] {
-                guard let box, box.kid == LoginsKey.existing().map(LoginsKey.code) else { continue }
-                var token = try LoginsKey.open(box, .keep, person: page.person, vault: slug, context: ctx)
-                let s = try LoginsKey.seal(token, to: macKey, .keep, person: page.person, vault: slug)
-                token = ""
-                keep[slug] = ["v": s.v, "epk": s.epk, "box": s.box, "kid": s.kid]
-            }
-            _ = try await api.send("/api/vault/logins/mac/approve", method: "POST", body: ["publicKey": macKey, "text": text, "signature": signature, "sealed": sealed, "keep": keep], timeout: 20)
+            guard try await ComputerLogins.approve(api: api, page: page, macKey: macKey, check: check, code: code) else { return }
             note = (true, tr("Website logins on request can now be approved on your computer too, with {check}.", ["check": check]))
         } catch { note = (false, error.localizedDescription) }
         await load()
@@ -479,10 +470,11 @@ struct MacView: View {
         loading = true
         defer { loading = false }
         do {
-            async let m = api.mac()
+            async let m = api.macRaw()
             async let v = api.send("/api/vault", timeout: 20)
-            let (page, data) = try await (m, v)
-            mac = page
+            let (raw, data) = try await (m, v)
+            mac = try JSONDecoder().decode(MacPage.self, from: raw)
+            log = (try? JSONDecoder().decode(MacLogPage.self, from: raw))?.log ?? []
             guardState = try JSONDecoder().decode(MacGuardPage.self, from: data).mac
             logins = (try? JSONDecoder().decode(LoginsEnvelope.self, from: data))?.logins
             if let logins { ItemVaults.learn(logins) }
@@ -523,4 +515,4 @@ struct MacView: View {
 }
 
 /// The Mac part of /api/vault.
-private struct MacGuardPage: Decodable { var mac: VaultMac? }
+struct MacGuardPage: Decodable { var mac: VaultMac? }

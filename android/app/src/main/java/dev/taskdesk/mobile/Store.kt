@@ -43,7 +43,7 @@ class Store(app: Application) : AndroidViewModel(app) {
 
     /** The current server (SavedServers), the demo, or null: not connected (the pairing screen). */
     val pairing = MutableStateFlow(Pairing.load(app))
-    /** The servers this phone is connected to, in the order they were added (Settings › Updates and system, the list's switcher). */
+    /** The servers this phone is connected to, in the order they were added (Settings › Environments, the list's switcher). */
     val servers = MutableStateFlow(SavedServers.list(app))
     /** The current entry's id (SavedServers.DEMO in the demo, null when not connected). */
     val currentServer = MutableStateFlow(SavedServers.current(app))
@@ -115,7 +115,7 @@ class Store(app: Application) : AndroidViewModel(app) {
     val sharePick = MutableStateFlow<Shared?>(null)
     /** A share sent into one of my tasks: that task's chat puts it into its reply box (ChatScreen `sharedIn`). */
     val sharedInto = MutableStateFlow<Pair<String, Shared>?>(null)
-    /** Settings › Tasks and replies: open the next task in Needs you after Archive or a reminder (this device, off by default). */
+    /** Settings › Sessions: open the next task in Needs you after Archive or a reminder (this device, off by default). */
     val autoNext = MutableStateFlow(prefs.getBoolean("autoNext", false))
     /** Settings › Bug reports: the sent reports and whether Taskdesk offers reports on errors. */
     val bugReports = MutableStateFlow<BugReportsPage?>(null)
@@ -152,6 +152,24 @@ class Store(app: Application) : AndroidViewModel(app) {
     /** Shared server: the list shows Mine or Everyone (web/team.ts `filterTasks`). Every app start opens on Mine. */
     val who = MutableStateFlow(Who.MINE)
     fun setWho(w: Who) { who.value = w }
+    /** The person's own settings the phone applies (PersonalPrefs.kt): read with /api/me, once a minute and whenever
+     *  Settings reads or saves them, so a switch there changes the list at once. */
+    val personal = MutableStateFlow(PersonalPrefs())
+    /** The answer of GET/POST /api/settings/personal; a change of Show Bots reads the Bots and /api/me (caps.bots) again. */
+    fun applyPersonal(o: kotlinx.serialization.json.JsonObject) {
+        val next = PersonalPrefs.of(o)
+        val botsChanged = next.bots != personal.value.bots
+        personal.value = next
+        if (botsChanged) { loadMe(); loadBots() }
+    }
+    fun applyPersonalText(text: String) {
+        runCatching { dev.taskdesk.mobile.api.json.parseToJsonElement(text) as? kotlinx.serialization.json.JsonObject }.getOrNull()?.let(::applyPersonal)
+    }
+    private suspend fun readPersonal(api: Api, p: Pairing) {
+        runCatching { api.personal() }.onSuccess { if (pairing.value == p) applyPersonal(it) }
+    }
+    /** The list's filter now: Mine while Only my tasks is on (web App.tsx `who`). */
+    val whoNow: Who get() = personal.value.who(who.value)
     /** Who the phone acts as, for the team rules (single-user until /api/me answers). */
     val viewer: Viewer get() = Viewer.of(me.value)
 
@@ -169,7 +187,8 @@ class Store(app: Application) : AndroidViewModel(app) {
         val groupBy: IssueRules.GroupBy get() = if (list) listGroup else boardGroup
         fun withGroup(g: IssueRules.GroupBy) = if (list) copy(listGroup = g) else copy(boardGroup = g)
     }
-    data class Shared(val text: String, val uris: List<Uri>)
+    /** `why` and `projectId`: a new task that did not start (`waitingDrafts`), with its error and project. */
+    data class Shared(val text: String, val uris: List<Uri>, val why: String? = null, val projectId: String? = null)
     /** `task`: the report is about it; `offer`: an offered report (an offer card's "See it first"). */
     data class BugAsk(val task: String?, val offer: String?, val at: Long = System.currentTimeMillis())
     /** `shot`: the JPEG taken before the sheet opened; `summary`: the offered report's error. */
@@ -280,7 +299,7 @@ class Store(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Another saved server becomes the current one (Settings › Updates and system, the task list's switcher). The old server stops
+     * Another saved server becomes the current one (Settings › Environments, the task list's switcher). The old server stops
      * pushing to this phone (the seal key stays), its state on the phone is put aside and the new one's comes back
      * (ServerFiles), the list and me load again. Refused while a voice message is going out (it belongs to the old
      * server): false, with a note.
@@ -534,6 +553,8 @@ class Store(app: Application) : AndroidViewModel(app) {
             if (now - projectsAt > 60_000) {
                 projectsAt = now
                 runCatching { val info = api.projects(); if (pairing.value == p) projects.value = info }
+                // The person's own list settings (Sort by urgency, Show Bots, Only my tasks, Developer), changed on another device.
+                readPersonal(api, p)
             }
             if (tab.value == Tab.TASKS && openTask.value == null && now - botsAt > 20_000) {
                 botsAt = now
@@ -897,7 +918,7 @@ class Store(app: Application) : AndroidViewModel(app) {
 
     /** The task that waited longest in Needs you, other than this one: the toast's Next. */
     fun nextNeedsYou(after: String?): String? =
-        TeamRule.filter(tasks.value, who.value, viewer).filter { it.id != after && ViewRule.viewOf(it) == View.INPUT && ViewRule.needsYou(it) }.minByOrNull { it.updatedAt }?.id
+        TeamRule.filter(tasks.value, whoNow, viewer).filter { it.id != after && ViewRule.viewOf(it) == View.INPUT && ViewRule.needsYou(it) }.minByOrNull { it.updatedAt }?.id
 
     /** Runs one call for the task and reads the task again. false: it failed (the error shows). */
     private suspend fun call(block: suspend (Api) -> Unit): Boolean {
@@ -942,7 +963,7 @@ class Store(app: Application) : AndroidViewModel(app) {
 
     private fun decided(id: String, text: String, undo: (() -> Unit)? = null, leave: Boolean = false) {
         val next = nextNeedsYou(id)
-        // Settings › Tasks and replies: the next task opens at once after Archive or a reminder.
+        // Settings › Sessions: the next task opens at once after Archive or a reminder.
         if (leave && autoNext.value && next != null) { toast.value = Toast(text, undo); open(next); return }
         toast.value = Toast(text, undo, next)
         if (leave && openTask.value == id) open(null)
@@ -1229,10 +1250,11 @@ class Store(app: Application) : AndroidViewModel(app) {
 
     fun rename(id: String, title: String) { if (title.isNotBlank()) action(id, "rename", mapOf("title" to title.trim())) }
 
-    /** The folders, places and models for a new task. */
-    fun loadNewTask() {
+    /** The folders, places and models for a new task that opens now (in `project`): with nothing shared, a new task
+     *  that did not start comes back into it. */
+    fun loadNewTask(project: String? = null) {
         val p = pairing.value ?: return
-        keptDraft?.let { if (shared.value == null) shared.value = it; keptDraft = null }
+        if (shared.value == null) NewTaskRules.take(waitingDrafts.value, project) { it.projectId }?.let { (d, rest) -> waitingDrafts.value = rest; shared.value = d }
         loadModels()
         viewModelScope.launch {
             runCatching { folders.value = Api(p).folders() }.onFailure { error.value = it.message }
@@ -1240,11 +1262,11 @@ class Store(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** A new task whose start failed (the iPhone's "Not started" alert): why, and its text and files for New task. */
-    data class NotStarted(val why: String, val draft: Shared)
+    /** A new task whose start failed (the iPhone's "Not started" alert): why. Its text and files wait in `waitingDrafts`. */
+    data class NotStarted(val why: String)
     val notStarted = MutableStateFlow<NotStarted?>(null)
-    /** "Later" on Not started: the text waits until New task opens next. */
-    var keptDraft: Shared? = null
+    /** New tasks that did not start: each New task that opens empty takes the first back (`loadNewTask`). */
+    val waitingDrafts = MutableStateFlow<List<Shared>>(emptyList())
     /** Tasks shown before Taskdesk has them (New task opens at once): they stay in the list until it answers. */
     private val starting = mutableMapOf<String, TaskItem>()
     /** When this phone started each of its new tasks (ms): a 404 for one of them is "not there yet" for a while
@@ -1278,19 +1300,19 @@ class Store(app: Application) : AndroidViewModel(app) {
      *  (`me = nil`). The demo's person, error line and chat must not follow the phone to a real server (#1106). */
     private fun resetList() {
         error.value = null; readError = null
-        me.value = null; people.value = emptyMap(); brokenLogins.value = 0
+        me.value = null; people.value = emptyMap(); brokenLogins.value = 0; personal.value = PersonalPrefs()
         events.value = emptyList(); todos.value = TodosPage(); bots.value = emptyList()
         projects.value = null; projectsAt = 0
         chatLoadGen++; chatLoaded.value = false; chatLoadError.value = null; chatLoggedError = null
-        starting.clear(); startedAt.clear(); keptNewTask = null
+        starting.clear(); startedAt.clear(); keptIds.clear()
         listEtag = null
         archiveCursor = null
         archiveStarted = false
         archiveMore.value = true
     }
 
-    /** The text and id of the last new task that did not start (`newTask`). */
-    private var keptNewTask: Pair<String, String>? = null
+    /** The ids of new tasks that did not start, by their text (`newTask`). */
+    private val keptIds = mutableMapOf<String, String>()
 
     private fun withStarting(list: List<TaskItem>): List<TaskItem> =
         starting.values.filter { s -> list.none { it.id == s.id } } + list
@@ -1309,8 +1331,7 @@ class Store(app: Application) : AndroidViewModel(app) {
         val text = prompt.trim()
         // The same text as a task that did not start keeps its id (and so its Idempotency-Key): if that one did start
         // and only its answer was lost, the server answers with it instead of starting a second task (#984).
-        val id = keptNewTask?.takeIf { it.first == text && files.isEmpty() }?.second ?: NewTaskRules.newId()
-        keptNewTask = null
+        val id = keptIds.remove(text)?.takeIf { files.isEmpty() } ?: NewTaskRules.newId()
         val now = System.currentTimeMillis().toDouble()
         startedAt[id] = System.currentTimeMillis()
         starting[id] = TaskItem(id = id, title = NewTaskRules.title(text), cwd = if (cwd == "auto" || incognito) "~" else cwd, status = "working", busy = true, updatedAt = now, incognito = incognito.takeIf { it })
@@ -1333,8 +1354,10 @@ class Store(app: Application) : AndroidViewModel(app) {
                 starting.remove(id)
                 tasks.value = tasks.value.filter { it.id != id }
                 if (openTask.value == id) open(null)
-                if (files.isEmpty()) keptNewTask = text to id
-                notStarted.value = NotStarted(tr("The task did not start: {error}", "error" to (e.message ?: tr("no answer."))), Shared(prompt, files))
+                if (files.isEmpty()) keptIds[text] = id
+                val why = tr("The task did not start: {error}", "error" to (e.message ?: tr("no answer.")))
+                waitingDrafts.value = waitingDrafts.value + Shared(prompt, files, why, project)
+                notStarted.value = NotStarted(why)
             }
         }
     }
